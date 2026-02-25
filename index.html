@@ -1,0 +1,2775 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>전사 비용 통합 관리 (ECI)</title>
+
+    <!-- 1. Libraries -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- File Parsing Libs -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAnalytics } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-analytics.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query, orderBy, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyA4rlPM_ZSNVD87ToDj1otd-PRTkulVqxY",
+            authDomain: "recruit-pro-e97a3.firebaseapp.com",
+            projectId: "recruit-pro-e97a3",
+            storageBucket: "recruit-pro-e97a3.firebasestorage.app",
+            messagingSenderId: "530764987704",
+            appId: "1:530764987704:web:4037152702a202ac8795cd",
+            measurementId: "G-NXJJG5H47R"
+        };
+
+        window.eciFirebaseModules = {
+            initializeApp, getAnalytics, getAuth, signInAnonymously, onAuthStateChanged,
+            getFirestore, collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, query, orderBy, getDocs,
+            firebaseConfig
+        };
+    </script>
+
+    <!-- 2. Tailwind Theme Configuration -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: { DEFAULT: '#4f46e5', light: '#818cf8', dark: '#3730a3' }, // Indigo
+                        secondary: { DEFAULT: '#64748b', light: '#94a3b8', dark: '#334155' }, // Slate
+                        success: '#10b981', 
+                        warning: '#f59e0b',
+                        danger: '#ef4444',
+                        surface: '#ffffff',
+                        background: '#f8fafc', // Very light slate
+                    },
+                    boxShadow: {
+                        'soft': '0 4px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px -1px rgba(0, 0, 0, 0.02)',
+                        'card': '0 10px 15px -3px rgba(0, 0, 0, 0.03), 0 4px 6px -2px rgba(0, 0, 0, 0.02)',
+                        'glow': '0 0 20px rgba(79, 70, 229, 0.15)'
+                    }
+                }
+            }
+        }
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+    </script>
+    
+    <style>
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        
+        .chart-tooltip {
+            visibility: hidden;
+            position: absolute;
+            background: rgba(15, 23, 42, 0.9);
+            color: white;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+            white-space: nowrap;
+            z-index: 10;
+            transform: translate(-50%, -100%);
+            margin-top: -8px;
+            pointer-events: none;
+        }
+        .chart-point:hover .chart-tooltip {
+            visibility: visible;
+        }
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.9);
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(255, 255, 255, 0.5);
+        }
+    </style>
+</head>
+<body class="bg-background text-slate-800 font-sans antialiased selection:bg-primary selection:text-white">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+
+        // --- 1. Service Layer (Data Handling) ---
+        const StorageService = {
+            STORAGE_KEY: 'osm_transactions_v13_granular', // 기존 데이터 키 유지
+            
+            loadData: () => {
+                try {
+                    const saved = localStorage.getItem('osm_transactions_v13_granular');
+                    if (saved) return JSON.parse(saved);
+                } catch(e) { console.error("Load Error", e); }
+                return []; 
+            },
+
+            saveData: (data) => {
+                try {
+                    localStorage.setItem('osm_transactions_v13_granular', JSON.stringify(data));
+                } catch(e) { console.error("Save Error", e); }
+            }
+        };
+
+        // --- 2. Constants (Categories) ---
+        const CATEGORIES = [
+            '식음료/다과',
+            '복사용지',
+            '파일/바인더',      
+            '필기구',          
+            '일반사무용품',     
+            '전산소모품',
+            '전자기기/비품',
+            '생활/위생용품',
+            '안전/작업용품',    
+            '가구/인테리어',
+            '우편/포장',
+            '도장/명판',
+            '공구/자재',
+            '기타'
+        ];
+
+        // --- 3. UI Components ---
+
+        const Card = ({ children, title, subtitle, action, className = "" }) => (
+            <div className={`glass-panel rounded-2xl shadow-card p-6 transition-all hover:shadow-lg flex flex-col ${className}`}>
+                {(title || action) && (
+                    <div className="flex items-start justify-between mb-6 flex-shrink-0">
+                        <div className="min-w-0">
+                            {title && <h3 className="text-lg font-bold text-slate-800 tracking-tight truncate" title={title}>{title}</h3>}
+                            {subtitle && <p className="text-xs text-slate-500 mt-1 truncate uppercase tracking-wide">{subtitle}</p>}
+                        </div>
+                        {action && <div className="ml-4 flex-shrink-0">{action}</div>}
+                    </div>
+                )}
+                <div className="flex-1 min-h-0 min-w-0 relative">
+                    {children}
+                </div>
+            </div>
+        );
+
+        const KPICard = ({ title, value, trend, trendValue, icon, color = "primary" }) => {
+            const colorStyles = {
+                primary: "from-indigo-500 to-blue-600 text-white shadow-indigo-200",
+                success: "from-emerald-500 to-teal-600 text-white shadow-emerald-200",
+                warning: "from-amber-500 to-orange-600 text-white shadow-amber-200",
+            };
+            
+            const iconStyles = {
+                primary: "bg-white/20 text-white",
+                success: "bg-white/20 text-white",
+                warning: "bg-white/20 text-white",
+            };
+
+            return (
+                <div className={`relative overflow-hidden rounded-2xl p-6 shadow-lg bg-gradient-to-br ${colorStyles[color]} flex flex-col justify-between h-full min-h-[140px] transition-transform hover:-translate-y-1`}>
+                    <div className="flex justify-between items-start">
+                        <div>
+                            <p className="text-xs font-medium text-white/80 mb-1 uppercase tracking-wider">{title}</p>
+                            <h4 className="text-3xl font-extrabold text-white tracking-tight truncate">{value}</h4>
+                        </div>
+                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg backdrop-blur-sm ${iconStyles[color]}`}>
+                            <i className={`fas fa-${icon}`}></i>
+                        </div>
+                    </div>
+                    
+                    {trend && (
+                        <div className="mt-4 flex items-center gap-2">
+                            <span className={`text-xs font-bold px-2 py-1 rounded-lg bg-white/20 backdrop-blur-md text-white`}>
+                                {trend === 'up' ? '▲' : '▼'} {trendValue}
+                            </span>
+                            <span className="text-xs text-white/70">지난달 대비</span>
+                        </div>
+                    )}
+                    
+                    {/* Decorative Circle */}
+                    <div className="absolute -bottom-4 -right-4 w-24 h-24 bg-white/10 rounded-full blur-xl pointer-events-none"></div>
+                </div>
+            );
+        };
+
+        const AdvancedAreaChart = ({ data, color = "#4f46e5" }) => {
+            if (!data || data.length === 0) return <div className="h-64 flex items-center justify-center text-slate-400">데이터 없음</div>;
+
+            const height = 250;
+            const width = 800;
+            const padding = { top: 20, right: 30, bottom: 40, left: 60 }; 
+            const chartWidth = width - padding.left - padding.right;
+            const chartHeight = height - padding.top - padding.bottom;
+
+            // [Safety Fix] Prevent log10(0) crash
+            const maxVal = Math.max(...data.map(d => d.value)) || 0;
+            let yMax = maxVal > 0 ? maxVal * 1.2 : 100; 
+            
+            if (maxVal > 0) {
+                const magnitude = Math.pow(10, Math.floor(Math.log10(yMax)));
+                yMax = Math.ceil(yMax / magnitude) * magnitude;
+            }
+
+            const getX = (i) => padding.left + (i / (Math.max(data.length - 1, 1))) * chartWidth;
+            const getY = (val) => height - padding.bottom - (val / yMax) * chartHeight;
+
+            const points = data.map((d, i) => `${getX(i)},${getY(d.value)}`).join(' ');
+            const areaPath = `M${padding.left},${height - padding.bottom} ${points} L${width - padding.right},${height - padding.bottom} Z`;
+
+            const yTicks = Array.from({length: 5}, (_, i) => {
+                const val = (yMax / 4) * i;
+                return { y: getY(val), label: val >= 10000 ? `${(val/10000).toFixed(0)}만` : val.toFixed(0) };
+            });
+
+            return (
+                <div className="w-full overflow-x-auto">
+                    <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto min-w-[600px] overflow-visible">
+                        <defs>
+                            <linearGradient id="chartGradient" x1="0" x2="0" y1="0" y2="1">
+                                <stop offset="0%" stopColor={color} stopOpacity="0.4" />
+                                <stop offset="100%" stopColor={color} stopOpacity="0.05" />
+                            </linearGradient>
+                        </defs>
+
+                        {/* Y-Axis Line */}
+                        <line x1={padding.left} y1={padding.top} x2={padding.left} y2={height - padding.bottom} stroke="#cbd5e1" strokeWidth="1" />
+                        
+                        {/* X-Axis Line */}
+                        <line x1={padding.left} y1={height - padding.bottom} x2={width - padding.right} y2={height - padding.bottom} stroke="#cbd5e1" strokeWidth="1" />
+
+                        {yTicks.map((tick, i) => (
+                            <g key={`y-${i}`}>
+                                <line 
+                                    x1={padding.left} 
+                                    y1={tick.y} 
+                                    x2={width - padding.right} 
+                                    y2={tick.y} 
+                                    stroke="#e2e8f0" 
+                                    strokeWidth="1" 
+                                    strokeDasharray="4 4"
+                                />
+                                <text 
+                                    x={padding.left - 10} 
+                                    y={tick.y + 4} 
+                                    textAnchor="end" 
+                                    className="text-[10px] fill-slate-500 font-bold"
+                                >
+                                    {tick.label}
+                                </text>
+                            </g>
+                        ))}
+
+                        <path d={areaPath} fill="url(#chartGradient)" />
+                        <polyline points={points} fill="none" stroke={color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+
+                        {data.map((d, i) => {
+                            const x = getX(i);
+                            const y = getY(d.value);
+                            return (
+                                <g key={`p-${i}`} className="chart-point group cursor-pointer">
+                                    <line 
+                                        x1={x} y1={padding.top} 
+                                        x2={x} y2={height - padding.bottom} 
+                                        stroke="#cbd5e1" 
+                                        strokeWidth="1" 
+                                        strokeDasharray="2 2"
+                                        className="opacity-0 group-hover:opacity-100 transition-opacity"
+                                    />
+                                    <text 
+                                        x={x} 
+                                        y={height - 15} 
+                                        textAnchor="middle" 
+                                        className="text-[11px] fill-slate-600 font-medium"
+                                    >
+                                        {d.label}
+                                    </text>
+                                    <circle 
+                                        cx={x} cy={y} r="5" 
+                                        fill="white" stroke={color} strokeWidth="2" 
+                                        className="transition-all group-hover:r-7 group-hover:fill-indigo-50" 
+                                    />
+                                    <g className="opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
+                                        <rect x={x - 40} y={y - 35} width="80" height="24" rx="4" fill="#1e293b" />
+                                        <text x={x} y={y - 19} textAnchor="middle" fill="white" fontSize="11" fontWeight="bold">
+                                            {d.value.toLocaleString()}원
+                                        </text>
+                                        <path d={`M${x},${y-11} L${x-5},${y-11} L${x},${y-6} L${x+5},${y-11} Z`} fill="#1e293b"/>
+                                    </g>
+                                </g>
+                            )
+                        })}
+                    </svg>
+                </div>
+            );
+        };
+
+        const DailyBarChart = ({ data, color = "#6366f1" }) => {
+            if (!data || data.length === 0) return <div className="h-64 flex items-center justify-center text-slate-400">데이터 없음</div>;
+
+            const height = 220;
+            const width = 1000;
+            const padding = { top: 30, right: 30, bottom: 30, left: 60 };
+            const chartWidth = width - padding.left - padding.right;
+            const chartHeight = height - padding.top - padding.bottom;
+
+            // [Safety Fix] Prevent log10(0)
+            const maxVal = Math.max(...data.map(d => d.value)) || 0;
+            let yMax = maxVal > 0 ? maxVal * 1.2 : 100; 
+            
+            if (maxVal > 0) {
+                const magnitude = Math.pow(10, Math.floor(Math.log10(yMax)));
+                yMax = Math.ceil(yMax / magnitude) * magnitude;
+            }
+
+            const barWidth = (chartWidth / Math.max(data.length, 1)) * 0.6; 
+
+            return (
+                <div className="w-full overflow-x-auto">
+                    <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto min-w-[800px] overflow-visible">
+                        {[0, 0.25, 0.5, 0.75, 1].map((ratio, i) => {
+                            const y = height - padding.bottom - (ratio * chartHeight);
+                            const val = (yMax * ratio);
+                            return (
+                                <g key={i}>
+                                    <line x1={padding.left} y1={y} x2={width - padding.right} y2={y} stroke="#f1f5f9" strokeWidth="1" />
+                                    <text x={padding.left - 10} y={y + 4} textAnchor="end" className="text-[10px] fill-slate-400">
+                                        {val >= 10000 ? `${(val/10000).toFixed(0)}만` : val.toFixed(0)}
+                                    </text>
+                                </g>
+                            );
+                        })}
+
+                        {data.map((d, i) => {
+                            const x = padding.left + (i * (chartWidth / data.length)) + (chartWidth / data.length - barWidth) / 2;
+                            const barHeight = (d.value / yMax) * chartHeight; 
+                            const y = height - padding.bottom - barHeight;
+
+                            return (
+                                <g key={i} className="group cursor-pointer">
+                                    <rect 
+                                        x={x} y={y} 
+                                        width={barWidth} height={barHeight} 
+                                        fill={color} 
+                                        rx="4"
+                                        className="opacity-80 group-hover:opacity-100 transition-opacity"
+                                    />
+                                    <g className="opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
+                                        <text x={x + barWidth/2} y={y - 8} textAnchor="middle" fill="#1e293b" fontSize="11" fontWeight="bold">
+                                            {d.value.toLocaleString()}
+                                        </text>
+                                    </g>
+                                    <text x={x + barWidth/2} y={height - 10} textAnchor="middle" className="text-[10px] fill-slate-500">
+                                        {d.label}
+                                    </text>
+                                </g>
+                            );
+                        })}
+                    </svg>
+                </div>
+            );
+        };
+
+        const DonutChart = ({ data }) => {
+            const total = data.reduce((acc, curr) => acc + curr.value, 0);
+            if (total === 0) return <div className="flex h-48 items-center justify-center text-slate-400">데이터 없음</div>;
+
+            let currentAngle = 0;
+            const colors = [
+                '#4f46e5', '#6366f1', '#818cf8', '#a5b4fc', '#c7d2fe', 
+                '#0ea5e9', '#38bdf8', '#7dd3fc', 
+                '#10b981', '#34d399', '#6ee7b7', 
+                '#f59e0b', '#fbbf24', '#fcd34d', 
+                '#ef4444', '#f87171' 
+            ];
+            
+            const gradientString = data.map((d, i) => {
+                const percentage = (d.value / total) * 100;
+                const start = currentAngle;
+                const end = currentAngle + percentage;
+                currentAngle = end;
+                return `${colors[i % colors.length]} ${start}% ${end}%`;
+            }).join(', ');
+
+            return (
+                <div className="flex flex-col md:flex-row items-center justify-center gap-8 w-full">
+                    <div className="relative w-48 h-48 flex-shrink-0 rounded-full shadow-lg bg-slate-50" style={{ background: `conic-gradient(${gradientString})` }}>
+                        <div className="absolute inset-0 m-auto w-32 h-32 bg-white rounded-full flex flex-col items-center justify-center shadow-inner">
+                            <span className="text-[10px] text-slate-400 uppercase tracking-widest">TOTAL</span>
+                            <span className="text-lg font-extrabold text-slate-800">₩{(total/10000).toFixed(0)}만</span>
+                        </div>
+                    </div>
+                    <div className="flex-1 w-full md:w-auto max-h-48 overflow-y-auto pr-2 custom-scrollbar">
+                        <div className="grid grid-cols-1 gap-2">
+                            {data.map((d, i) => (
+                                <div key={i} className="flex items-center justify-between text-xs p-2 rounded hover:bg-slate-50 transition-colors">
+                                    <div className="flex items-center gap-2">
+                                        <span className="w-3 h-3 rounded-full flex-shrink-0 shadow-sm" style={{ backgroundColor: colors[i % colors.length] }}></span>
+                                        <span className="font-medium text-slate-700 truncate max-w-[100px]" title={d.label}>{d.label}</span>
+                                    </div>
+                                    <div className="text-right">
+                                        <span className="block font-bold text-slate-900">{Math.round((d.value/total)*100)}%</span>
+                                        <span className="text-slate-400 text-[10px]">{d.value.toLocaleString()}</span>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // --- 3. Dashboard ---
+
+        const Dashboard = ({ transactions }) => {
+            const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+            const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
+            const toCoreItemForDashboard = (raw) => {
+                const src = String(raw || '').replace(/\s+/g, ' ').trim();
+                if (!src) return '없음';
+                let core = src
+                    .replace(/\[[^\]]*\]/g, ' ')
+                    .replace(/\([^)]*\)/g, ' ')
+                    .replace(/[()[\]{}]/g, ' ')
+                    .replace(/[-_/\\|]+/g, ' ')
+                    .replace(/\b(?:상품코드|unknown|오피스디포|office\s*depot)\b/gi, ' ')
+                    .replace(/\b(?:흑색|백색|청색|적색|노랑|연두|투명|박스|팩)\b/gi, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                if (core) {
+                    const seen = new Set();
+                    core = core.split(' ').filter(tok => {
+                        const key = tok.toLowerCase();
+                        if (!key || seen.has(key)) return false;
+                        seen.add(key);
+                        return true;
+                    }).join(' ').trim();
+                }
+                return core || src || '없음';
+            };
+
+            const filteredDateStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+            
+            const prevDate = new Date(selectedYear, selectedMonth - 2, 1);
+            const prevYear = prevDate.getFullYear();
+            const prevMonth = prevDate.getMonth() + 1;
+            const prevDateStr = `${prevYear}-${String(prevMonth).padStart(2, '0')}`;
+
+            const currentMonthSpend = transactions
+                .filter(t => t.date && t.date.startsWith(filteredDateStr))
+                .reduce((acc, curr) => acc + (curr.total || 0), 0);
+
+            const prevMonthSpend = transactions
+                .filter(t => t.date && t.date.startsWith(prevDateStr))
+                .reduce((acc, curr) => acc + (curr.total || 0), 0);
+
+            const trendDiff = currentMonthSpend - prevMonthSpend;
+            const trendPercent = prevMonthSpend > 0 ? ((Math.abs(trendDiff) / prevMonthSpend) * 100).toFixed(1) : (trendDiff > 0 ? 100 : 0);
+            const trendDirection = trendDiff >= 0 ? 'up' : 'down';
+
+            const yearTotalSpend = transactions
+                .filter(t => t.date && t.date.startsWith(String(selectedYear)))
+                .reduce((acc, curr) => acc + (curr.total || 0), 0);
+
+            const itemMap = {};
+            transactions
+                .filter(t => t.date && t.date.startsWith(filteredDateStr))
+                .forEach(t => {
+                    const coreItem = toCoreItemForDashboard(t.item);
+                    itemMap[coreItem] = (itemMap[coreItem] || 0) + (t.total || 0);
+                });
+            const topItem = Object.entries(itemMap).sort((a,b) => b[1] - a[1])[0] || ['없음', 0];
+
+            // Monthly Trend (Yearly)
+            const monthlyTrendData = [];
+            for(let i=1; i<=12; i++) {
+                const key = `${selectedYear}-${String(i).padStart(2, '0')}`;
+                const val = transactions.filter(t => t.date && t.date.startsWith(key)).reduce((acc, curr) => acc + (curr.total || 0), 0);
+                monthlyTrendData.push({ label: `${i}월`, value: val });
+            }
+
+            // Category Data
+            const categoryMap = {};
+            transactions
+                .filter(t => t.date && t.date.startsWith(filteredDateStr))
+                .forEach(t => categoryMap[t.category] = (categoryMap[t.category] || 0) + (t.total || 0));
+            const categoryData = Object.entries(categoryMap)
+                .map(([k, v]) => ({ label: k, value: v }))
+                .sort((a,b) => b.value - a.value);
+
+            // Daily Trend Data
+            const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
+            const dailyData = [];
+            for(let i=1; i<=daysInMonth; i++) {
+                const dayStr = `${filteredDateStr}-${String(i).padStart(2, '0')}`;
+                const val = transactions.filter(t => t.date === dayStr).reduce((acc, curr) => acc + (curr.total || 0), 0);
+                dailyData.push({ label: `${i}`, value: val });
+            }
+
+            return (
+                <div className="space-y-8 animate-fade-in pb-10">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-6">
+                        <div>
+                            <h2 className="text-3xl font-extrabold text-slate-800 tracking-tight">Executive Dashboard</h2>
+                            <p className="text-slate-500 mt-1 font-medium">비용 분석 및 인사이트 (거래처: 오피스디포)</p>
+                        </div>
+                        <div className="flex gap-3 bg-white p-1.5 rounded-xl shadow-sm border border-slate-200">
+                            <select 
+                                value={selectedYear} 
+                                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                                className="bg-transparent text-slate-700 text-sm font-bold py-2 px-4 rounded-lg focus:bg-slate-100 outline-none cursor-pointer hover:bg-slate-50 transition-colors"
+                            >
+                                {[2024, 2025, 2026].map(y => <option key={y} value={y}>{y}년</option>)}
+                            </select>
+                            <div className="w-px bg-slate-200 my-2"></div>
+                            <select 
+                                value={selectedMonth} 
+                                onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                                className="bg-transparent text-slate-700 text-sm font-bold py-2 px-4 rounded-lg focus:bg-slate-100 outline-none cursor-pointer hover:bg-slate-50 transition-colors"
+                            >
+                                {Array.from({length: 12}, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}월</option>)}
+                            </select>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                        <KPICard 
+                            title={`${selectedMonth}월 총 지출`} 
+                            value={`₩${currentMonthSpend.toLocaleString()}`} 
+                            trend={trendDirection}
+                            trendValue={`${trendPercent}%`}
+                            icon="coins"
+                            color="primary"
+                        />
+                        <KPICard 
+                            title={`${selectedYear}년 누적 비용`} 
+                            value={`₩${yearTotalSpend.toLocaleString()}`} 
+                            icon="wallet"
+                            color="success"
+                        />
+                        <KPICard 
+                            title="이달의 최다 구매 품목" 
+                            value={topItem[0]}
+                            trend="up"
+                            trendValue={`₩${(topItem[1]/10000).toFixed(1)}만`}
+                            icon="shopping-cart"
+                            color="warning"
+                        />
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 h-auto">
+                        <Card title={`${selectedYear}년 월별 지출 흐름`} subtitle="YEARLY TREND ANALYSIS" className="lg:col-span-2 min-h-[350px]">
+                            <div className="h-full flex items-center">
+                                <AdvancedAreaChart data={monthlyTrendData} />
+                            </div>
+                        </Card>
+
+                        <Card title={`${selectedMonth}월 카테고리 비중`} subtitle="CATEGORY DISTRIBUTION" className="min-h-[350px]">
+                            <div className="h-full flex items-center justify-center">
+                                <DonutChart data={categoryData} />
+                            </div>
+                        </Card>
+                    </div>
+
+                    <Card title={`${selectedMonth}월 일별 지출 추이`} subtitle="DAILY EXPENSE ANALYSIS" className="min-h-[300px]">
+                        <div className="h-full flex items-center w-full">
+                            <DailyBarChart data={dailyData} />
+                        </div>
+                    </Card>
+                </div>
+            );
+        };
+
+        // --- 4. Forms & Management ---
+
+        const DataManagement = ({ transactions, onUpdate, onDelete }) => {
+            const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+            const [selectedMonth, setSelectedMonth] = useState(0); // 0 = 전체 월
+            const [editingId, setEditingId] = useState(null);
+            const [editForm, setEditForm] = useState({});
+            const [searchTerm, setSearchTerm] = useState('');
+            const [currentPage, setCurrentPage] = useState(1);
+            const pageSize = 20;
+
+            const filteredData = transactions
+                .filter(t => {
+                    if (!t.date || !t.date.startsWith(String(selectedYear))) return false;
+                    if (selectedMonth === 0) return true;
+                    return t.date.startsWith(`${selectedYear}-${String(selectedMonth).padStart(2, '0')}`);
+                })
+                .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+            const normalizedSearch = searchTerm.trim().toLowerCase();
+            const searchedData = normalizedSearch
+                ? filteredData.filter(t => {
+                    const date = (t.date || '').toLowerCase();
+                    const invoiceNo = (t.invoiceNo || '').toLowerCase();
+                    const productCode = String(t.productCode || '').toLowerCase();
+                    const category = (t.category || '').toLowerCase();
+                    const item = (t.item || '').toLowerCase();
+                    return date.includes(normalizedSearch)
+                        || invoiceNo.includes(normalizedSearch)
+                        || productCode.includes(normalizedSearch)
+                        || category.includes(normalizedSearch)
+                        || item.includes(normalizedSearch);
+                })
+                : filteredData;
+            const totalPages = Math.max(1, Math.ceil(searchedData.length / pageSize));
+            const safePage = Math.min(currentPage, totalPages);
+            const pagedData = searchedData.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+            useEffect(() => {
+                setCurrentPage(1);
+            }, [selectedYear, selectedMonth, normalizedSearch]);
+
+            useEffect(() => {
+                if (currentPage > totalPages) setCurrentPage(totalPages);
+            }, [currentPage, totalPages]);
+
+            const handleEditClick = (item) => {
+                setEditingId(item.id);
+                setEditForm({ ...item });
+            };
+
+            const handleChange = (e) => {
+                setEditForm({ ...editForm, [e.target.name]: e.target.value });
+            };
+
+            const handleSave = () => {
+                const qty = Number(editForm.qty);
+                const price = Number(editForm.price);
+                onUpdate({ ...editForm, qty, price, total: qty * price });
+                setEditingId(null);
+            };
+
+            const handleDelete = (id) => {
+                if(confirm('정말 이 항목을 삭제하시겠습니까?')) {
+                    onDelete(id);
+                }
+            };
+
+            const toDisplayCoreItem = (raw) => {
+                const src = String(raw || '').replace(/\s+/g, ' ').trim();
+                if (!src) return '';
+                let core = src
+                    .replace(/\[(?:업체별도배송|당일배송|직배송|택배배송)\]/gi, ' ')
+                    .replace(/\[[^\]]*\]/g, ' ')
+                    .replace(/\([^)]*\)/g, ' ')
+                    .replace(/[()[\]{}]/g, ' ')
+                    .replace(/^\s*\d{2,4}\/[^\s]+\)?\s*/g, ' ')
+                    .replace(/\b(?:상품코드|unknown|오피스디포|office\s*depot)\b/gi, ' ')
+                    .replace(/[-_/\\|]+/g, ' ')
+                    .replace(/\b(?:흑색|백색|청색|적색|노랑|연두|투명|박스|팩)\b/gi, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                if (core) {
+                    const seen = new Set();
+                    core = core
+                        .split(' ')
+                        .filter(tok => {
+                            const key = tok.toLowerCase();
+                            if (!key) return false;
+                            if (seen.has(key)) return false;
+                            seen.add(key);
+                            return true;
+                        })
+                        .join(' ')
+                        .trim();
+                }
+                if (core.length < 2) core = src;
+                return core;
+            };
+
+            return (
+                <div className="space-y-6 animate-fade-in">
+                    <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 pb-6">
+                        <div>
+                            <h2 className="text-2xl font-bold text-slate-800">기초 데이터 관리</h2>
+                            <p className="text-slate-500 mt-1">월별 등록된 데이터를 조회하고 수정/삭제할 수 있습니다.</p>
+                        </div>
+                        <div className="flex gap-3">
+                             <select value={selectedYear} onChange={(e) => setSelectedYear(Number(e.target.value))} className="bg-white border border-slate-300 text-slate-700 text-sm rounded-lg p-2.5 shadow-sm outline-none">
+                                {[2024, 2025, 2026].map(y => <option key={y} value={y}>{y}년</option>)}
+                            </select>
+                            <select value={selectedMonth} onChange={(e) => setSelectedMonth(Number(e.target.value))} className="bg-white border border-slate-300 text-slate-700 text-sm rounded-lg p-2.5 shadow-sm outline-none">
+                                <option value={0}>전체 월</option>
+                                {Array.from({length: 12}, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}월</option>)}
+                            </select>
+                            <input
+                                type="text"
+                                value={searchTerm}
+                                onChange={(e) => setSearchTerm(e.target.value)}
+                                placeholder="날짜/청구번호/상품코드/카테고리/품목명 검색"
+                                className="w-80 bg-white border border-slate-300 text-slate-700 text-sm rounded-lg p-2.5 shadow-sm outline-none"
+                            />
+                        </div>
+                    </div>
+
+                    <Card title={`${selectedYear}년 ${selectedMonth === 0 ? '전체' : `${selectedMonth}월`} 데이터 목록 (${searchedData.length}건)`}>
+                        <div className="overflow-x-auto min-h-[400px]">
+                            <table className="w-full text-sm text-left">
+                                <thead className="text-xs text-slate-500 uppercase bg-slate-50 border-b border-slate-100">
+                                    <tr>
+                                        <th className="px-4 py-3 w-32">날짜</th>
+                                        <th className="px-4 py-3 w-40">청구번호</th>
+                                        <th className="px-4 py-3 w-28">상품코드</th>
+                                        <th className="px-4 py-3 w-40">카테고리</th>
+                                        <th className="px-4 py-3">품목명</th>
+                                        <th className="px-4 py-3 w-20 text-right">수량</th>
+                                        <th className="px-4 py-3 w-28 text-right">단가</th>
+                                        <th className="px-4 py-3 w-28 text-right">합계</th>
+                                        <th className="px-4 py-3 w-24 text-center">관리</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-50">
+                                    {searchedData.length === 0 ? (
+                                        <tr><td colSpan="9" className="text-center py-10 text-slate-400">데이터가 없습니다.</td></tr>
+                                    ) : pagedData.map(t => (
+                                        <tr key={t.id} className="hover:bg-slate-50/50">
+                                            {editingId === t.id ? (
+                                                <>
+                                                    <td className="px-4 py-3"><input type="date" name="date" value={editForm.date} onChange={handleChange} className="w-full border rounded p-1" /></td>
+                                                    <td className="px-4 py-3"><input type="text" name="invoiceNo" value={editForm.invoiceNo || ''} onChange={handleChange} className="w-full border rounded p-1" /></td>
+                                                    <td className="px-4 py-3"><input type="text" name="productCode" value={editForm.productCode || ''} onChange={handleChange} className="w-full border rounded p-1" /></td>
+                                                    <td className="px-4 py-3">
+                                                        <select name="category" value={editForm.category} onChange={handleChange} className="w-full border rounded p-1">
+                                                             {CATEGORIES.map(c => <option key={c}>{c}</option>)}
+                                                        </select>
+                                                    </td>
+                                                    <td className="px-4 py-3"><input type="text" name="item" value={editForm.item} onChange={handleChange} className="w-full border rounded p-1" /></td>
+                                                    <td className="px-4 py-3"><input type="number" name="qty" value={editForm.qty} onChange={handleChange} className="w-full border rounded p-1 text-right" /></td>
+                                                    <td className="px-4 py-3"><input type="number" name="price" value={editForm.price} onChange={handleChange} className="w-full border rounded p-1 text-right" /></td>
+                                                    <td className="px-4 py-3 text-right font-bold text-slate-400">{(editForm.qty * editForm.price).toLocaleString()}</td>
+                                                    <td className="px-4 py-3 text-center">
+                                                        <div className="flex justify-center gap-2">
+                                                            <button onClick={handleSave} className="text-success hover:bg-green-100 p-1.5 rounded"><i className="fas fa-check"></i></button>
+                                                            <button onClick={() => setEditingId(null)} className="text-slate-400 hover:bg-slate-100 p-1.5 rounded"><i className="fas fa-times"></i></button>
+                                                        </div>
+                                                    </td>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <td className="px-4 py-3 text-slate-500">{t.date}</td>
+                                                    <td className="px-4 py-3 text-slate-600 font-mono text-xs">{t.invoiceNo || '-'}</td>
+                                                    <td className="px-4 py-3 text-slate-600 font-mono text-xs">{t.productCode || '-'}</td>
+                                                    <td className="px-4 py-3"><span className="bg-slate-100 text-slate-600 px-2 py-0.5 rounded text-xs">{t.category}</span></td>
+                                                    <td className="px-4 py-3 font-medium text-slate-800">{toDisplayCoreItem(t.item)}</td>
+                                                    <td className="px-4 py-3 text-right text-slate-600">{t.qty}</td>
+                                                    <td className="px-4 py-3 text-right text-slate-600">{(t.price || 0).toLocaleString()}</td>
+                                                    <td className="px-4 py-3 text-right font-bold text-slate-800">{(t.total || 0).toLocaleString()}</td>
+                                                    <td className="px-4 py-3 text-center">
+                                                        <div className="flex justify-center gap-2">
+                                                            <button onClick={() => handleEditClick(t)} className="text-primary hover:bg-indigo-50 p-1.5 rounded transition-colors"><i className="fas fa-edit"></i></button>
+                                                            <button onClick={() => handleDelete(t.id)} className="text-danger hover:bg-red-50 p-1.5 rounded transition-colors"><i className="fas fa-trash-alt"></i></button>
+                                                        </div>
+                                                    </td>
+                                                </>
+                                            )}
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                        {searchedData.length > 0 && (
+                            <div className="mt-4 flex flex-col md:flex-row items-center justify-between gap-3 text-sm text-slate-500">
+                                <div>
+                                    {(safePage - 1) * pageSize + 1} - {Math.min(safePage * pageSize, searchedData.length)} / {searchedData.length}건
+                                </div>
+                                <div className="flex items-center gap-1">
+                                    <button
+                                        onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                                        disabled={safePage === 1}
+                                        className="px-3 py-1.5 rounded border border-slate-200 bg-white disabled:opacity-40"
+                                    >
+                                        이전
+                                    </button>
+                                    {Array.from({ length: totalPages }, (_, i) => i + 1).slice(
+                                        Math.max(0, safePage - 3),
+                                        Math.max(0, safePage - 3) + 5
+                                    ).map(page => (
+                                        <button
+                                            key={page}
+                                            onClick={() => setCurrentPage(page)}
+                                            className={`px-3 py-1.5 rounded border ${page === safePage ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-200 bg-white'}`}
+                                        >
+                                            {page}
+                                        </button>
+                                    ))}
+                                    <button
+                                        onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                                        disabled={safePage === totalPages}
+                                        className="px-3 py-1.5 rounded border border-slate-200 bg-white disabled:opacity-40"
+                                    >
+                                        다음
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                    </Card>
+                </div>
+            );
+        };
+
+        // [Component] Settings
+        const Settings = ({ transactions, onRestore, onClear }) => {
+            const handleBackup = () => {
+                const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(transactions));
+                const downloadAnchorNode = document.createElement('a');
+                downloadAnchorNode.setAttribute("href", dataStr);
+                downloadAnchorNode.setAttribute("download", "eci_backup_" + new Date().toISOString().slice(0,10) + ".json");
+                document.body.appendChild(downloadAnchorNode);
+                downloadAnchorNode.click();
+                downloadAnchorNode.remove();
+            };
+
+            const handleRestore = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = async (evt) => {
+                    try {
+                        const importedData = JSON.parse(evt.target.result);
+                        if (Array.isArray(importedData)) {
+                            if(confirm('현재 데이터를 모두 지우고 백업 파일로 복원하시겠습니까?')) {
+                                await Promise.resolve(onRestore(importedData));
+                                alert('데이터가 복원되었습니다.');
+                            }
+                        } else {
+                            alert('올바르지 않은 백업 파일 형식입니다.');
+                        }
+                    } catch (err) {
+                        alert('파일을 읽는 중 오류가 발생했습니다.');
+                    }
+                };
+                reader.readAsText(file);
+            };
+
+            const handleClear = async () => {
+                if (confirm('⚠️ 경고: 모든 데이터가 영구적으로 삭제됩니다. 계속하시겠습니까?')) {
+                    await Promise.resolve(onClear());
+                    alert('초기화되었습니다.');
+                }
+            };
+
+            return (
+                <div className="max-w-2xl mx-auto space-y-6 animate-fade-in">
+                    <h2 className="text-2xl font-bold text-slate-800 border-b border-slate-200 pb-4">시스템 설정</h2>
+                    
+                    <Card title="데이터 백업 및 관리">
+                        <div className="space-y-6">
+                            <div className="flex items-center justify-between p-4 bg-slate-50 rounded-lg">
+                                <div>
+                                    <h4 className="font-bold text-slate-700">데이터 백업 (Export)</h4>
+                                    <p className="text-sm text-slate-500">현재 저장된 모든 데이터를 JSON 파일로 다운로드합니다.</p>
+                                </div>
+                                <button onClick={handleBackup} className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition">
+                                    <i className="fas fa-download mr-2"></i> 백업하기
+                                </button>
+                            </div>
+
+                            <div className="flex items-center justify-between p-4 bg-slate-50 rounded-lg">
+                                <div>
+                                    <h4 className="font-bold text-slate-700">데이터 복원 (Import)</h4>
+                                    <p className="text-sm text-slate-500">백업 파일을 불러와 데이터를 복구합니다.</p>
+                                </div>
+                                <label className="bg-white border border-slate-300 text-slate-700 px-4 py-2 rounded-lg hover:bg-slate-50 transition cursor-pointer">
+                                    <i className="fas fa-upload mr-2"></i> 파일 선택
+                                    <input type="file" accept=".json" className="hidden" onChange={handleRestore} />
+                                </label>
+                            </div>
+
+                            <div className="border-t border-slate-200 pt-4 mt-4">
+                                <div className="flex items-center justify-between p-4 bg-red-50 rounded-lg border border-red-100">
+                                    <div>
+                                        <h4 className="font-bold text-red-700">시스템 초기화</h4>
+                                        <p className="text-sm text-red-500">모든 데이터를 삭제하고 초기 상태로 되돌립니다.</p>
+                                    </div>
+                                    <button onClick={handleClear} className="bg-red-600 text-white px-4 py-2 rounded-lg hover:bg-red-700 transition">
+                                        <i className="fas fa-trash-alt mr-2"></i> 전체 삭제
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </Card>
+                </div>
+            );
+        };
+
+        const EntryForm = ({ onAdd }) => {
+            const [formData, setFormData] = useState({ date: new Date().toISOString().slice(0, 10), category: '일반사무용품', item: '', qty: 1, price: 0 });
+
+            const handleChange = (e) => setFormData({ ...formData, [e.target.name]: (e.target.name === 'qty' || e.target.name === 'price') ? Number(e.target.value) : e.target.value });
+            const handleSubmit = async (e) => {
+                e.preventDefault();
+                try {
+                    await Promise.resolve(onAdd({ ...formData, vendor: '오피스디포', total: formData.qty * formData.price, id: Date.now() }));
+                    alert('저장완료');
+                    setFormData({ ...formData, item: '', qty: 1, price: 0 });
+                } catch (err) {
+                    alert('저장 실패');
+                }
+            };
+
+            return (
+                <div className="max-w-2xl mx-auto animate-fade-in">
+                    <Card title="지출 내역 수기 등록" subtitle="거래처: 오피스디포 (자동 고정)">
+                        <form onSubmit={handleSubmit} className="space-y-5">
+                            <div className="grid grid-cols-2 gap-5">
+                                <div>
+                                    <label className="block text-sm font-medium text-slate-600 mb-1">거래 일자</label>
+                                    <input type="date" name="date" required value={formData.date} onChange={handleChange} className="w-full rounded-lg border-slate-200 bg-slate-50 p-2.5 text-sm focus:ring-2 focus:ring-primary outline-none" />
+                                </div>
+                                <div>
+                                    <label className="block text-sm font-medium text-slate-600 mb-1">카테고리</label>
+                                    <select name="category" value={formData.category} onChange={handleChange} className="w-full rounded-lg border-slate-200 bg-slate-50 p-2.5 text-sm focus:ring-2 focus:ring-primary outline-none">
+                                        {CATEGORIES.map(c => <option key={c}>{c}</option>)}
+                                    </select>
+                                </div>
+                            </div>
+                            <div>
+                                <label className="block text-sm font-medium text-slate-600 mb-1">품목명</label>
+                                <input type="text" name="item" required value={formData.item} onChange={handleChange} placeholder="예: A4 용지" className="w-full rounded-lg border-slate-200 bg-slate-50 p-2.5 text-sm focus:ring-2 focus:ring-primary outline-none" />
+                            </div>
+                            <div className="grid grid-cols-2 gap-5">
+                                <div>
+                                    <label className="block text-sm font-medium text-slate-600 mb-1">수량</label>
+                                    <input type="number" name="qty" required value={formData.qty} onChange={handleChange} className="w-full rounded-lg border-slate-200 bg-slate-50 p-2.5 text-sm focus:ring-2 focus:ring-primary outline-none" />
+                                </div>
+                                <div>
+                                    <label className="block text-sm font-medium text-slate-600 mb-1">단가</label>
+                                    <input type="number" name="price" required value={formData.price} onChange={handleChange} className="w-full rounded-lg border-slate-200 bg-slate-50 p-2.5 text-sm focus:ring-2 focus:ring-primary outline-none" />
+                                </div>
+                            </div>
+                            <button type="submit" className="w-full bg-primary hover:bg-indigo-700 text-white font-bold py-3 rounded-xl transition-all shadow-lg shadow-indigo-200">
+                                내역 저장하기
+                            </button>
+                        </form>
+                    </Card>
+                </div>
+            );
+        };
+
+        const BulkUpload = ({ onBatchAdd }) => {
+            const [isDragging, setIsDragging] = useState(false);
+            const [isProcessing, setIsProcessing] = useState(false);
+            const [log, setLog] = useState("");
+            
+            const autoCategorize = (itemName) => {
+                if(!itemName) return '기타';
+                const lowerItem = itemName.toLowerCase();
+                
+                // 식음료/다과
+                if (['커피', '차', '음료', '물', '생수', '다과', '맥심', '카누', '간식', '푸드', '식품', '믹스', '설탕', '종이컵'].some(k => lowerItem.includes(k))) return '식음료/다과';
+                // 전산소모품
+                if (['마우스', '키보드', 'usb', '케이블', '건전지', '토너', '잉크', '패드', '공유기', '허브', '멀티탭'].some(k => lowerItem.includes(k))) return '전산소모품';
+                // 전자기기/비품
+                if (['모니터', '컴퓨터', '노트북', '프린터', '세단기', '공기청정기', '청소기', '스탠드', '선풍기'].some(k => lowerItem.includes(k))) return '전자기기/비품';
+                // 복사용지
+                if (['복사용지', 'a4', 'a3', '용지', '밀크'].some(k => lowerItem.includes(k))) return '복사용지';
+                // 파일/바인더 (New)
+                if (['화일', '바인더', '홀더', '파일박스', '도큐먼트', '클리어', '쫄대', '정부', '표지', '제본'].some(k => lowerItem.includes(k))) return '파일/바인더';
+                // 필기구 (New)
+                if (['볼펜', '펜', '샤프', '마카', '형광펜', '연필', '지우개', '화이트', '리필심'].some(k => lowerItem.includes(k))) return '필기구';
+                // 안전/작업용품 (Expanded)
+                if (['방진', '안전', '장갑', '마스크', '보호', '귀마개', '줄자', '작업'].some(k => lowerItem.includes(k))) return '안전/작업용품';
+                // 생활/위생용품
+                if (['휴지', '화장지', '물티슈', '세제', '비누', '핸드워시', '청소', '빗자루', '걸레', '쓰레기봉투', '방향제', '수세미', '락스', '무균'].some(k => lowerItem.includes(k))) return '생활/위생용품';
+                // 우편/포장
+                if (['택배', '박스', '뽁뽁이', '에어캡', '테이프', '라벨', '운송장', '봉투'].some(k => lowerItem.includes(k))) return '우편/포장';
+                // 도장/명판
+                if (['도장', '스탬프', '인주', '명판', '고무인'].some(k => lowerItem.includes(k))) return '도장/명판';
+                // 공구/자재
+                if (['드라이버', '망치', '펜치', '공구', '나사', '못'].some(k => lowerItem.includes(k))) return '공구/자재';
+                // 가구/인테리어
+                if (['의자', '책상', '서랍', '파티션', '시디즈', '퍼시스', '책장', '테이블', '꽂이'].some(k => lowerItem.includes(k))) return '가구/인테리어';
+                
+                // 일반사무용품 (Fallback for remaining stationary)
+                if (['테이프', '가위', '칼', '커터', '클립', '집게', '핀', '자석', '메모', '포스트잇', '노트', '수첩', '다이어리', '풀', '본드', '스태플러', '침', '펀치'].some(k => lowerItem.includes(k))) return '일반사무용품';
+
+                return '기타';
+            };
+
+            const parseDateFromId = (id) => {
+                const normalized = String(id || '').replace(/\s+/g, '').trim();
+                const match1 = normalized.match(/^[0O](\d{2})(\d{2})(\d{2})Y/i);
+                if (match1) return `20${match1[1]}-${match1[2]}-${match1[3]}`;
+                return null;
+            };
+
+            const normalizeDate = (raw, fallbackDate) => {
+                if (!raw || typeof raw !== 'string') return fallbackDate;
+                const match = raw.match(/(20\d{2})[.\-/년\s]+(\d{1,2})[.\-/월\s]+(\d{1,2})/);
+                if (!match) return fallbackDate;
+                const y = match[1];
+                const m = String(Number(match[2])).padStart(2, '0');
+                const d = String(Number(match[3])).padStart(2, '0');
+                return `${y}-${m}-${d}`;
+            };
+
+            const normalizeExcelDate = (value, fallbackDate = '') => {
+                if (value === null || value === undefined || value === '') return fallbackDate;
+
+                if (typeof value === 'number' && Number.isFinite(value)) {
+                    const parsed = XLSX.SSF.parse_date_code(value);
+                    if (parsed && parsed.y && parsed.m && parsed.d) {
+                        const y = String(parsed.y);
+                        const m = String(parsed.m).padStart(2, '0');
+                        const d = String(parsed.d).padStart(2, '0');
+                        return `${y}-${m}-${d}`;
+                    }
+                    return fallbackDate;
+                }
+
+                if (value instanceof Date && !Number.isNaN(value.getTime())) {
+                    const y = value.getFullYear();
+                    const m = String(value.getMonth() + 1).padStart(2, '0');
+                    const d = String(value.getDate()).padStart(2, '0');
+                    return `${y}-${m}-${d}`;
+                }
+
+                const raw = String(value).trim();
+                if (!raw) return fallbackDate;
+
+                const normalized = normalizeDate(raw, '');
+                if (normalized) return normalized;
+
+                const compact = raw.match(/^(20\d{2})[^\d]?(\d{1,2})[^\d]?(\d{1,2})$/);
+                if (compact) {
+                    const y = compact[1];
+                    const m = String(Number(compact[2])).padStart(2, '0');
+                    const d = String(Number(compact[3])).padStart(2, '0');
+                    return `${y}-${m}-${d}`;
+                }
+
+                return fallbackDate;
+            };
+
+            const isInvalidItemText = (item) => {
+                const t = String(item || '').trim();
+                if (!t || t.length < 2) return true;
+                if (/^(청구번호|문서번호|주문번호|거래번호|송장번호|관리번호)/.test(t)) return true;
+                if (/^(no\.?|번호)\s*[:\-]/i.test(t)) return true;
+                if (/^[0O]\d{5,}y\d+$/i.test(t.replace(/\s+/g, ''))) return true;
+                // 숫자만 긴 문자열(순수 코드값)만 제외하고, 규격/치수 숫자가 섞인 정상 품목명은 허용
+                if (/^\d{7,}$/.test(t.replace(/[^\d]/g, '')) && !/[가-힣A-Za-z]/.test(t)) return true;
+                return false;
+            };
+
+            const isSummaryRowText = (text) => {
+                const t = String(text || '').replace(/\s+/g, '').toLowerCase();
+                return /(소계|중간합계|합계|총계|월계|누계|공급가액|부가세|청구금액|결제금액|vat|subtotal|total)/.test(t);
+            };
+
+            const cleanParsedItem = (text) => {
+                const cleaned = String(text || '')
+                    .replace(/[0O]\d{6}Y\s*\d+/gi, ' ')
+                    .replace(/[^\w가-힣\s()\-\/]/g, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                if (!cleaned) return '';
+
+                // PDF 줄병합 시 "품목명 + 동일 품목명"으로 중복되는 케이스 축약
+                const wholeDup = cleaned.match(/^(.{4,}?)\s+\1$/);
+                if (wholeDup) return wholeDup[1].trim();
+
+                const tokens = cleaned.split(' ').filter(Boolean);
+                if (tokens.length >= 6 && tokens.length % 2 === 0) {
+                    const half = tokens.length / 2;
+                    const left = tokens.slice(0, half).join(' ');
+                    const right = tokens.slice(half).join(' ');
+                    if (left === right) return left;
+                    const norm = (s) => s.replace(/\s*([()\/\-])\s*/g, '$1').replace(/\s+/g, ' ').trim();
+                    if (norm(left) === norm(right)) return left;
+                }
+
+                return cleaned;
+            };
+
+            const stripProductCodeFromItem = (item, productCode) => {
+                let result = String(item || '').trim();
+                const code = String(productCode || '').trim();
+                if (!result) return '';
+                if (code) {
+                    const esc = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    result = result.replace(new RegExp(`\\b${esc}\\b`, 'g'), ' ').trim();
+                }
+                result = result.replace(/\b[A-Za-z]?\d{5,8}\b$/g, ' ').replace(/\s+/g, ' ').trim();
+                return result;
+            };
+
+            const parsePdfFallbackRows = (text, defaultDate) => {
+                const rows = [];
+                const HEADER_BLACKLIST = /(사업자|대표자|공급자|공급받는자|청구서|거래명세서|세금계산서|사업장|고객센터|고객명|수취인|배송지|출고지|주소|도로명|우편번호|전화|tel|fax|연락처|은행|계좌|페이지|page)/i;
+                const lines = String(text || '')
+                    .split(/\n+/)
+                    .map(l => l.replace(/\s+/g, ' ').trim())
+                    .filter(Boolean);
+
+                const parseNumericToken = (token) => {
+                    const cleaned = String(token || '').replace(/[,\s원개eaEA]/g, '');
+                    if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+                    const n = Math.round(parseFloat(cleaned));
+                    return Number.isNaN(n) ? null : n;
+                };
+
+                const parseNumbersFromLine = (line) =>
+                    (String(line || '').match(/\d{1,3}(?:,\d{3})*(?:\.\d+)?/g) || [])
+                        .map(parseNumericToken)
+                        .filter(v => v !== null);
+
+                const resolveAmounts = (a, b, c) => {
+                    let qty = a;
+                    let price = b;
+                    let total = c;
+
+                    if ((qty === null || qty <= 0) && price > 0 && total > 0) {
+                        qty = Math.max(1, Math.round(total / price));
+                    }
+                    if ((price === null || price <= 0) && qty > 0 && total > 0) {
+                        price = Math.max(1, Math.round(total / qty));
+                    }
+                    if ((total === null || total <= 0) && qty > 0 && price > 0) {
+                        total = qty * price;
+                    }
+
+                    if (!(qty > 0 && price > 0 && total > 0)) return null;
+                    if (qty > 100000) return null;
+                    return { qty, price, total };
+                };
+
+                const parseStrictRow = (line) => {
+                    if (HEADER_BLACKLIST.test(line)) return null;
+                    if (!/[가-힣A-Za-z]/.test(line)) return null;
+
+                    const tokens = line.split(' ').filter(Boolean);
+                    if (tokens.length < 4) return null;
+
+                    const numericTokens = tokens
+                        .map((tok, idx) => ({ idx, val: parseNumericToken(tok) }))
+                        .filter(x => x.val !== null);
+
+                    if (numericTokens.length < 3) return null;
+
+                    const n3 = numericTokens.slice(-3);
+                    const a = n3[0], b = n3[1], c = n3[2];
+                    const resolved = resolveAmounts(a.val, b.val, c.val) || resolveAmounts(b.val, a.val, c.val);
+                    if (!resolved) return null;
+                    const { qty, price, total } = resolved;
+                    const firstNumIdx = Math.min(a.idx, b.idx);
+
+                    const item = cleanParsedItem(tokens.slice(0, firstNumIdx).join(' '));
+
+                    if (!item || item.length < 2) return null;
+                    if (HEADER_BLACKLIST.test(item)) return null;
+
+                    return {
+                        id: Date.now() + Math.random(),
+                        date: defaultDate,
+                        category: autoCategorize(item),
+                        item,
+                        vendor: '오피스디포',
+                        qty,
+                        price,
+                        total
+                    };
+                };
+
+                const buildRowFromParts = (itemText, nums) => {
+                    if (!itemText || nums.length < 3) return null;
+                    const tail = nums.slice(-3);
+                    const [n1, n2, n3] = tail;
+                    let qty = null;
+                    let price = null;
+                    let total = n3;
+
+                    if (isValidTriplet(n1, n2, n3)) {
+                        qty = n1; price = n2;
+                    } else if (isValidTriplet(n2, n1, n3)) {
+                        qty = n2; price = n1;
+                    } else {
+                        return null;
+                    }
+
+                    const item = cleanParsedItem(
+                        String(itemText).replace(/\d{1,3}(?:,\d{3})*(?:\.\d+)?/g, ' ')
+                    );
+
+                    if (!item || item.length < 2 || HEADER_BLACKLIST.test(item) || isInvalidItemText(item)) return null;
+
+                    return {
+                        id: Date.now() + Math.random(),
+                        date: defaultDate,
+                        category: autoCategorize(item),
+                        item,
+                        vendor: '오피스디포',
+                        qty,
+                        price,
+                        total: qty * price
+                    };
+                };
+
+                const normalizeHeaderText = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
+                const hasAny = (text, arr) => arr.some(k => text.includes(k));
+                const itemKeys = ['품목', '품명', '상품명', '품목명', '품번', '규격', '상품'];
+                const qtyKeys = ['수량', 'qty', '수량(개)', '개수'];
+                const priceKeys = ['단가', '금액', '판매가', '공급단가'];
+                const totalKeys = ['합계', '공급가액', '총금액', '금액합계', '계'];
+                const stopRegex = /(합계|총계|소계|공급가액|부가세|청구금액|결제금액|적립금)/;
+                const findHeaderIndex = () => {
+                    for (let i = 0; i < lines.length; i++) {
+                        const base = normalizeHeaderText(lines[i]);
+                        const near = normalizeHeaderText(lines.slice(i, i + 4).join(' '));
+                        const hasItem = hasAny(base, itemKeys) || hasAny(near, itemKeys);
+                        const hasQty = hasAny(base, qtyKeys) || hasAny(near, qtyKeys);
+                        const hasPrice = hasAny(base, priceKeys) || hasAny(near, priceKeys);
+                        const hasTotal = hasAny(base, totalKeys) || hasAny(near, totalKeys);
+                        if (hasItem && hasQty && hasPrice && hasTotal) return i;
+                    }
+                    return -1;
+                };
+
+                const headerIndex = findHeaderIndex();
+
+                const targetLines = [];
+                if (headerIndex >= 0) {
+                    let nonMatchStreak = 0;
+                    for (let i = headerIndex + 1; i < lines.length; i++) {
+                        const line = lines[i];
+                        if (!line) continue;
+
+                        if (stopRegex.test(line) && /\d/.test(line)) break;
+                        if (HEADER_BLACKLIST.test(line)) continue;
+
+                        const maybeRow = parseStrictRow(line);
+                        if (maybeRow) {
+                            targetLines.push(line);
+                            nonMatchStreak = 0;
+                        } else {
+                            nonMatchStreak += 1;
+                            if (targetLines.length > 0 && nonMatchStreak >= 8) break;
+                        }
+                    }
+                }
+
+                const linesToParse = targetLines.length > 0 ? targetLines : [];
+                let pendingItemText = "";
+                let pendingNums = [];
+
+                for (const line of linesToParse) {
+                    const strict = parseStrictRow(line);
+                    if (strict) {
+                        rows.push(strict);
+                        pendingItemText = "";
+                        pendingNums = [];
+                        continue;
+                    }
+
+                    const hasLetters = /[가-힣A-Za-z]/.test(line);
+                    const nums = parseNumbersFromLine(line);
+
+                    if (hasLetters) {
+                        pendingItemText = `${pendingItemText} ${line}`.trim();
+                    }
+                    if (nums.length > 0) {
+                        pendingNums = [...pendingNums, ...nums];
+                    }
+
+                    const built = buildRowFromParts(pendingItemText, pendingNums);
+                    if (built) {
+                        rows.push(built);
+                        pendingItemText = "";
+                        pendingNums = [];
+                    }
+                }
+
+                return { rows, headerFound: headerIndex >= 0 };
+            };
+
+            const parsePdfByColumnLayout = async (pdf, defaultDate) => {
+                const rows = [];
+                const HEADER_BLACKLIST = /(사업자|대표자|공급자|공급받는자|청구서|거래명세서|세금계산서|사업장|고객센터|고객명|수취인|배송지|출고지|주소|도로명|우편번호|전화|tel|fax|연락처|은행|계좌|페이지|page)/i;
+                const stopRegex = /(합계|총계|소계|공급가액|부가세|청구금액|결제금액|적립금)/;
+                const norm = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
+                const hasAny = (text, arr) => arr.some(k => text.includes(k));
+                const itemKeys = ['품목', '품명', '상품명', '품목명', '품번', '규격', '상품'];
+                const qtyKeys = ['수량', 'qty', '개수'];
+                const priceKeys = ['단가', '금액', '판매가', '공급단가'];
+                const totalKeys = ['합계', '공급가액', '총금액', '금액합계', '계'];
+
+                const parseNum = (s) => {
+                    const cleaned = String(s || '').replace(/[,\s원개eaEA]/g, '');
+                    if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+                    const n = Math.round(parseFloat(cleaned));
+                    return Number.isNaN(n) ? null : n;
+                };
+                const resolveAmounts = (a, b, c) => {
+                    let qty = a;
+                    let price = b;
+                    let total = c;
+                    if ((qty === null || qty <= 0) && price > 0 && total > 0) qty = Math.max(1, Math.round(total / price));
+                    if ((price === null || price <= 0) && qty > 0 && total > 0) price = Math.max(1, Math.round(total / qty));
+                    if ((total === null || total <= 0) && qty > 0 && price > 0) total = qty * price;
+                    if (!(qty > 0 && price > 0 && total > 0)) return null;
+                    return { qty, price, total };
+                };
+
+                for (let p = 1; p <= pdf.numPages; p++) {
+                    const page = await pdf.getPage(p);
+                    const textContent = await page.getTextContent();
+
+                    const rawItems = [];
+                    textContent.items.forEach((it) => {
+                        const y = it.transform[5];
+                        const x = it.transform[4];
+                        const str = String(it.str || '').trim();
+                        if (!str) return;
+                        rawItems.push({ x, y, str });
+                    });
+
+                    rawItems.sort((a, b) => b.y - a.y || a.x - b.x);
+                    const lines = [];
+                    const yTolerance = 4.2;
+                    rawItems.forEach((it) => {
+                        let found = null;
+                        for (const line of lines) {
+                            if (Math.abs(line.y - it.y) <= yTolerance) {
+                                found = line;
+                                break;
+                            }
+                        }
+                        if (found) {
+                            found.parts.push({ x: it.x, str: it.str });
+                            found.y = (found.y * (found.parts.length - 1) + it.y) / found.parts.length;
+                        } else {
+                            lines.push({ y: it.y, parts: [{ x: it.x, str: it.str }] });
+                        }
+                    });
+                    lines.sort((a, b) => b.y - a.y);
+                    lines.forEach(line => line.parts.sort((a, b) => a.x - b.x));
+
+                    let headerIdx = -1;
+                    let colX = { item: null, qty: null, price: null, total: null };
+
+                    for (let i = 0; i < lines.length; i++) {
+                        const t = norm(lines[i].parts.map(v => v.str).join(' '));
+                        const near = norm(lines.slice(i, i + 3).map(l => l.parts.map(v => v.str).join(' ')).join(' '));
+                        const hasItem = hasAny(t, itemKeys) || hasAny(near, itemKeys);
+                        const hasQty = hasAny(t, qtyKeys) || hasAny(near, qtyKeys);
+                        const hasPrice = hasAny(t, priceKeys) || hasAny(near, priceKeys);
+                        const hasTotal = hasAny(t, totalKeys) || hasAny(near, totalKeys);
+                        if (!(hasItem && hasQty && hasPrice && hasTotal)) continue;
+
+                        const scanParts = lines.slice(i, i + 2).flatMap(l => l.parts);
+                        scanParts.forEach(part => {
+                            const n = norm(part.str);
+                            if (colX.item === null && hasAny(n, itemKeys)) colX.item = part.x;
+                            if (colX.qty === null && hasAny(n, qtyKeys)) colX.qty = part.x;
+                            if (colX.price === null && hasAny(n, priceKeys)) colX.price = part.x;
+                            if (colX.total === null && hasAny(n, totalKeys)) colX.total = part.x;
+                        });
+                        if (colX.item !== null && colX.qty !== null && colX.price !== null && colX.total !== null) {
+                            headerIdx = i;
+                            break;
+                        }
+                    }
+
+                    if (headerIdx < 0) continue;
+
+                    const xs = [colX.item, colX.qty, colX.price, colX.total].sort((a, b) => a - b);
+                    const b1 = (xs[0] + xs[1]) / 2;
+                    const b2 = (xs[1] + xs[2]) / 2;
+                    const b3 = (xs[2] + xs[3]) / 2;
+
+                    for (let i = headerIdx + 1; i < lines.length; i++) {
+                        const line = lines[i];
+                        const rawLine = line.parts.map(v => v.str).join(' ').replace(/\s+/g, ' ').trim();
+                        if (!rawLine) continue;
+                        if (HEADER_BLACKLIST.test(rawLine)) continue;
+                        if (stopRegex.test(rawLine) && /\d/.test(rawLine)) break;
+
+                        const itemTokens = [];
+                        const qtyTokens = [];
+                        const priceTokens = [];
+                        const totalTokens = [];
+
+                        line.parts.forEach(part => {
+                            if (part.x < b1) itemTokens.push(part.str);
+                            else if (part.x < b2) qtyTokens.push(part.str);
+                            else if (part.x < b3) priceTokens.push(part.str);
+                            else totalTokens.push(part.str);
+                        });
+
+                        const item = cleanParsedItem(itemTokens.join(' '));
+                    if (!item || item.length < 2 || HEADER_BLACKLIST.test(item) || isInvalidItemText(item)) continue;
+
+                    const qtyNum = parseNum(qtyTokens.join(' '));
+                    const priceNum = parseNum(priceTokens.join(' '));
+                    const totalNum = parseNum(totalTokens.join(' '));
+
+                    let resolved = resolveAmounts(qtyNum, priceNum, totalNum) || resolveAmounts(priceNum, qtyNum, totalNum);
+                    if (!resolved) {
+                        const mergedNums = line.parts
+                            .map(v => parseNum(v.str))
+                            .filter(v => v !== null);
+                        if (mergedNums.length >= 3) {
+                            const m = mergedNums.slice(-3);
+                            resolved = resolveAmounts(m[0], m[1], m[2]) || resolveAmounts(m[1], m[0], m[2]);
+                        }
+                    }
+                    if (!resolved) continue;
+                    const { qty, price, total } = resolved;
+
+                        rows.push({
+                            id: Date.now() + Math.random(),
+                            date: defaultDate,
+                            category: autoCategorize(item),
+                            item,
+                            vendor: '오피스디포',
+                            qty,
+                            price,
+                            total
+                        });
+                    }
+                }
+
+                return rows;
+            };
+
+            const parsePdfBarTable = (text, defaultDate) => {
+                const rows = [];
+                const BAR_REGEX = /[|│┃¦]/;
+                const HEADER_BLACKLIST = /(사업자|대표자|공급자|공급받는자|청구서|거래명세서|세금계산서|사업장|고객센터|고객명|수취인|배송지|출고지|주소|도로명|우편번호|전화|tel|fax|연락처|은행|계좌|페이지|page)/i;
+                const STOP_REGEX = /(합계|총계|소계|공급가액|부가세|청구금액|결제금액|적립금)/;
+                const normalize = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
+                const hasAny = (textVal, arr) => arr.some(k => textVal.includes(k));
+                const itemKeys = ['품목', '품명', '상품명', '품목명', '품번', '규격', '상품'];
+                const qtyKeys = ['수량', 'qty', '개수'];
+                const priceKeys = ['단가', '금액', '판매가', '공급단가'];
+                const totalKeys = ['합계', '공급가액', '총금액', '금액합계', '계'];
+
+                const parseNum = (s) => {
+                    const cleaned = String(s || '').replace(/[,\s원개eaEA]/g, '');
+                    if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+                    const n = Math.round(parseFloat(cleaned));
+                    return Number.isNaN(n) ? null : n;
+                };
+
+                const resolveAmounts = (a, b, c) => {
+                    let qty = a;
+                    let price = b;
+                    let total = c;
+                    if ((qty === null || qty <= 0) && price > 0 && total > 0) qty = Math.max(1, Math.round(total / price));
+                    if ((price === null || price <= 0) && qty > 0 && total > 0) price = Math.max(1, Math.round(total / qty));
+                    if ((total === null || total <= 0) && qty > 0 && price > 0) total = qty * price;
+                    if (!(qty > 0 && price > 0 && total > 0)) return null;
+                    return { qty, price, total };
+                };
+
+                const splitCells = (line) => line
+                    .split(BAR_REGEX)
+                    .map(v => v.trim())
+                    .filter(v => v.length > 0);
+
+                const lines = String(text || '')
+                    .split(/\n+/)
+                    .map(l => l.replace(/\s+/g, ' ').trim())
+                    .filter(Boolean);
+
+                let headerIdx = -1;
+                let itemIdx = -1;
+                let qtyIdx = -1;
+                let priceIdx = -1;
+                let totalIdx = -1;
+
+                for (let i = 0; i < lines.length; i++) {
+                    const line = lines[i];
+                    if (!BAR_REGEX.test(line)) continue;
+                    const cells = splitCells(line);
+                    if (cells.length < 4) continue;
+                    const normalizedCells = cells.map(normalize);
+
+                    normalizedCells.forEach((c, idx) => {
+                        if (itemIdx < 0 && hasAny(c, itemKeys)) itemIdx = idx;
+                        if (qtyIdx < 0 && hasAny(c, qtyKeys)) qtyIdx = idx;
+                        if (priceIdx < 0 && hasAny(c, priceKeys)) priceIdx = idx;
+                        if (totalIdx < 0 && hasAny(c, totalKeys)) totalIdx = idx;
+                    });
+
+                    if (itemIdx >= 0 && qtyIdx >= 0 && priceIdx >= 0 && totalIdx >= 0) {
+                        headerIdx = i;
+                        break;
+                    }
+                }
+
+                if (headerIdx < 0) return rows;
+
+                for (let i = headerIdx + 1; i < lines.length; i++) {
+                    const line = lines[i];
+                    if (!BAR_REGEX.test(line)) continue;
+                    if (STOP_REGEX.test(line)) break;
+                    if (HEADER_BLACKLIST.test(line)) continue;
+
+                    const cells = splitCells(line);
+                    if (cells.length <= Math.max(itemIdx, qtyIdx, priceIdx, totalIdx)) continue;
+
+                    const item = cleanParsedItem(cells[itemIdx] || '');
+                    if (!item || item.length < 2 || HEADER_BLACKLIST.test(item) || isInvalidItemText(item)) continue;
+
+                    const qtyNum = parseNum(cells[qtyIdx]);
+                    const priceNum = parseNum(cells[priceIdx]);
+                    const totalNum = parseNum(cells[totalIdx]);
+                    let resolved = resolveAmounts(qtyNum, priceNum, totalNum) || resolveAmounts(priceNum, qtyNum, totalNum);
+                    if (!resolved) {
+                        const allNums = cells
+                            .map(v => parseNum(v))
+                            .filter(v => v !== null);
+                        if (allNums.length >= 3) {
+                            const m = allNums.slice(-3);
+                            resolved = resolveAmounts(m[0], m[1], m[2]) || resolveAmounts(m[1], m[0], m[2]);
+                        }
+                    }
+                    if (!resolved) continue;
+                    const { qty, price, total } = resolved;
+
+                    rows.push({
+                        id: Date.now() + Math.random(),
+                        date: defaultDate,
+                        category: autoCategorize(item),
+                        item,
+                        vendor: '오피스디포',
+                        qty,
+                        price,
+                        total
+                    });
+                }
+
+                return rows;
+            };
+
+            const parsePdfGreedyRows = async (pdf, defaultDate) => {
+                const rows = [];
+                const HEADER_BLACKLIST = /(사업자|대표자|공급자|공급받는자|청구서|거래명세서|세금계산서|사업장|고객센터|고객명|수취인|배송지|출고지|주소|도로명|우편번호|전화|tel|fax|연락처|은행|계좌|페이지|page|합계|총계|소계|공급가액|부가세|청구금액|결제금액|적립금)/i;
+
+                const parseNum = (s) => {
+                    const cleaned = String(s || '').replace(/[,\s원개eaEA]/g, '');
+                    if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+                    const n = Math.round(parseFloat(cleaned));
+                    return Number.isNaN(n) ? null : n;
+                };
+
+                const resolveAmounts = (a, b, c) => {
+                    let qty = a;
+                    let price = b;
+                    let total = c;
+                    if ((qty === null || qty <= 0) && price > 0 && total > 0) qty = Math.max(1, Math.round(total / price));
+                    if ((price === null || price <= 0) && qty > 0 && total > 0) price = Math.max(1, Math.round(total / qty));
+                    if ((total === null || total <= 0) && qty > 0 && price > 0) total = qty * price;
+                    if (!(qty > 0 && price > 0 && total > 0)) return null;
+                    return { qty, price, total };
+                };
+
+                for (let p = 1; p <= pdf.numPages; p++) {
+                    const page = await pdf.getPage(p);
+                    const textContent = await page.getTextContent();
+                    const rawItems = [];
+                    textContent.items.forEach((it) => {
+                        const y = it.transform[5];
+                        const x = it.transform[4];
+                        const str = String(it.str || '').trim();
+                        if (!str) return;
+                        rawItems.push({ x, y, str });
+                    });
+                    rawItems.sort((a, b) => b.y - a.y || a.x - b.x);
+
+                    const lines = [];
+                    const yTolerance = 4.2;
+                    rawItems.forEach((it) => {
+                        let found = null;
+                        for (const line of lines) {
+                            if (Math.abs(line.y - it.y) <= yTolerance) { found = line; break; }
+                        }
+                        if (found) found.parts.push({ x: it.x, str: it.str });
+                        else lines.push({ y: it.y, parts: [{ x: it.x, str: it.str }] });
+                    });
+                    lines.sort((a, b) => b.y - a.y);
+                    lines.forEach(line => line.parts.sort((a, b) => a.x - b.x));
+
+                    for (const line of lines) {
+                        const raw = line.parts.map(v => v.str).join(' ').replace(/\s+/g, ' ').trim();
+                        if (!raw) continue;
+                        if (HEADER_BLACKLIST.test(raw)) continue;
+                        if (!/[가-힣A-Za-z]/.test(raw)) continue;
+
+                        const nums = (raw.match(/\d{1,3}(?:,\d{3})*(?:\.\d+)?/g) || []).map(parseNum).filter(v => v !== null);
+                        if (nums.length < 3) continue;
+                        const [n1, n2, n3] = nums.slice(-3);
+                        const resolved = resolveAmounts(n1, n2, n3) || resolveAmounts(n2, n1, n3);
+                        if (!resolved) continue;
+                        const { qty, price, total } = resolved;
+
+                        const item = cleanParsedItem(raw.replace(/\d{1,3}(?:,\d{3})*(?:\.\d+)?/g, ' '));
+                        if (isInvalidItemText(item)) continue;
+
+                        rows.push({
+                            id: Date.now() + Math.random(),
+                            date: defaultDate,
+                            category: autoCategorize(item),
+                            item,
+                            vendor: '오피스디포',
+                            qty,
+                            price,
+                            total
+                        });
+                    }
+                }
+                return rows;
+            };
+
+            // 오피스디포 청구서 고정 포맷 전용 파서
+            // 패턴: [품목명 ...] O260...Y... [수량] [상품코드] [단가] [공급가] [세액] [합계]
+            const parsePdfOfficeDepotStatement = (text, defaultDate) => {
+                const rows = [];
+                const lines = String(text || '')
+                    .split(/\n+/)
+                    .map(l => l.replace(/\s+/g, ' ').trim())
+                    .filter(Boolean);
+
+                const skipLine = (line) => {
+                    if (!line) return true;
+                    if (/^(청구번호|품목\s*\/\s*규격|청구서|당월합계|수금금액|page\s*\d+)/i.test(line)) return true;
+                    if (isSummaryRowText(line)) return true;
+                    if (/(주식회사|사업자|등록번호|주소|전화|계좌번호|고객센터|거래처명)/.test(line)) return true;
+                    return false;
+                };
+
+                const toInt = (v) => {
+                    const n = Math.round(parseFloat(String(v || '').replace(/,/g, '')));
+                    return Number.isNaN(n) ? null : n;
+                };
+
+                let pendingItem = '';
+                for (const line of lines) {
+                    if (skipLine(line)) {
+                        pendingItem = '';
+                        continue;
+                    }
+
+                    const hasOrderId = /[0O]\d{6}Y\s*\d+/i.test(line);
+                    if (!hasOrderId) {
+                        if (/[가-힣A-Za-z]/.test(line)) {
+                            pendingItem = `${pendingItem} ${line}`.trim();
+                        }
+                        continue;
+                    }
+
+                    const merged = `${pendingItem} ${line}`.replace(/\s+/g, ' ').trim();
+                    pendingItem = '';
+
+                    const m = merged.match(/^(.*?)([0O]\d{6}Y\s*\d+)\s+(\d+)\s+([A-Za-z]*\d+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)/i);
+                    if (!m) continue;
+
+                    let itemRaw = cleanParsedItem(m[1]);
+                    const orderId = String(m[2] || '').replace(/\s+/g, '');
+                    let qty = toInt(m[3]);
+                    let productCode = String(m[4] || '').trim();
+                    const price = toInt(m[5]);
+                    const total = toInt(m[8]);
+                    const itemDate = parseDateFromId(orderId) || defaultDate;
+                    // 일부 PDF는 [상품코드][수량] 순서로 나오므로 자동 보정
+                    const tok3 = String(m[3] || '').trim();
+                    const tok4 = String(m[4] || '').trim();
+                    const tok4Num = toInt(tok4);
+                    if ((/^[A-Za-z]?\d{4,}$/.test(tok3) || (qty && qty > 500)) && (tok4Num && tok4Num > 0 && tok4Num <= 200)) {
+                        productCode = tok3;
+                        qty = tok4Num;
+                    }
+                    itemRaw = stripProductCodeFromItem(itemRaw, productCode);
+
+                    if (!itemRaw || isInvalidItemText(itemRaw) || isSummaryRowText(itemRaw)) continue;
+                    if (/(청구서|청구기간|등록번호|상호|대표자?|전화|거래처명|청구금액|수금금액)/.test(itemRaw)) continue;
+                    if (qty > 500 && price > 0 && total > 0) {
+                        const inferred = Math.round(total / price);
+                        if (inferred > 0 && inferred <= 200 && Math.abs(inferred * price - total) <= Math.max(1, Math.round(total * 0.02))) {
+                            qty = inferred;
+                        }
+                    }
+                    if (!(qty > 0 && price > 0 && total > 0)) continue;
+
+                    rows.push({
+                        id: Date.now() + Math.random(),
+                        date: itemDate,
+                        category: autoCategorize(itemRaw),
+                        item: itemRaw,
+                        vendor: '오피스디포',
+                        invoiceNo: orderId,
+                        productCode,
+                        qty,
+                        price,
+                        total
+                    });
+                }
+
+                return rows;
+            };
+
+            // 오피스디포 포맷 보강 파서 (pdf.js 줄/열 깨짐 대응)
+            // 규칙: [품목 ...][청구번호][수량][상품코드][단가][공급가][세액][합계]
+            const parsePdfOfficeDepotByCorePattern = (text, defaultDate) => {
+                const rows = [];
+                const srcText = String(text || '');
+                const lines = srcText
+                    .split(/\n+/)
+                    .map(l => l.replace(/\s+/g, ' ').trim())
+                    .filter(Boolean);
+
+                const toInt = (v) => {
+                    const n = Math.round(parseFloat(String(v || '').replace(/,/g, '')));
+                    return Number.isNaN(n) ? null : n;
+                };
+                const isMoneyToken = (tok) => /^\d{1,3}(?:,\d{3})+$/.test(tok) || /^\d+$/.test(tok);
+                const isHeaderLike = (line) => /^(청구번호|품목\s*\/\s*규격|청구서|당월합계|수금금액|page\s*\d+)/i.test(line);
+                const isMetaLike = (line) => /(주식회사|사업자|등록번호|주소|전화|계좌번호|고객센터|거래처명|청구금액|청구기간)/.test(line);
+                const orderRe = /([0O]\d{6}Y\s*\d+)/i;
+
+                let pendingItem = '';
+                for (let i = 0; i < lines.length; i++) {
+                    const line = lines[i];
+                    if (!line || isHeaderLike(line) || isMetaLike(line) || isSummaryRowText(line)) {
+                        pendingItem = '';
+                        continue;
+                    }
+
+                    const orderMatch = line.match(orderRe);
+                    if (!orderMatch) {
+                        if (/[가-힣A-Za-z]/.test(line)) pendingItem = `${pendingItem} ${line}`.trim();
+                        continue;
+                    }
+
+                    const normalizedOrder = String(orderMatch[1]).replace(/\s+/g, '');
+                    const splitIdx = line.indexOf(orderMatch[1]);
+                    const itemLeft = line.slice(0, splitIdx).trim();
+                    let itemRaw = cleanParsedItem(`${pendingItem} ${itemLeft}`.trim());
+                    pendingItem = '';
+
+                    let tail = line.slice(splitIdx + orderMatch[1].length).trim();
+                    let tailTokens = tail.split(/\s+/).filter(Boolean);
+                    // 같은 행에서 숫자열이 부족하면 다음 줄까지 붙여서 해석
+                    if (tailTokens.length < 6 && i + 1 < lines.length) {
+                        const nextLine = lines[i + 1];
+                        if (nextLine && !isHeaderLike(nextLine) && !isMetaLike(nextLine)) {
+                            tail = `${tail} ${nextLine}`.trim();
+                            tailTokens = tail.split(/\s+/).filter(Boolean);
+                        }
+                    }
+
+                    const appendItemSuffix = (tokens) => {
+                        const suffix = cleanParsedItem(tokens.join(' '));
+                        if (suffix) itemRaw = cleanParsedItem(`${itemRaw} ${suffix}`.trim());
+                    };
+
+                    // 헤더 순서 변형 대응:
+                    // A) 청구번호 수량 상품코드 단가 공급가 세액 합계
+                    // B) 청구번호 상품코드 품목 단가 수량 공급가 세액 합계
+                    const t0 = tailTokens[0] || '';
+                    const t1 = tailTokens[1] || '';
+                    const t0Num = toInt(t0);
+                    const t1Num = toInt(t1);
+                    const isCode = (tok) => /^[A-Za-z]?\d{4,8}$/.test(String(tok || ''));
+
+                    let qty = null;
+                    let productCode = '';
+                    let price = null;
+                    let total = null;
+                    let qtyTokenIndex = -1;
+
+                    const qtyFirst = (t0Num && t0Num > 0 && t0Num <= 200) && isCode(t1);
+                    const codeFirst = isCode(t0);
+
+                    if (qtyFirst) {
+                        qty = t0Num;
+                        productCode = t1;
+                        const moneyIdx = tailTokens
+                            .map((tok, idx) => ({ tok, idx, n: isMoneyToken(tok) ? toInt(tok) : null }))
+                            .filter(x => x.n !== null && x.n >= 100);
+                        const firstMoneyIdx = moneyIdx.length ? moneyIdx[0].idx : 2;
+                        if (firstMoneyIdx > 2) appendItemSuffix(tailTokens.slice(2, firstMoneyIdx));
+                        const mTokens = tailTokens.slice(firstMoneyIdx).filter(isMoneyToken).map(toInt).filter(v => v !== null);
+                        if (mTokens.length < 2) continue;
+                        price = mTokens[0];
+                        total = mTokens[mTokens.length - 1];
+                    } else if (codeFirst) {
+                        productCode = t0;
+                        const afterCodeStr = tailTokens.slice(1).join(' ').trim();
+                        // 코드-first 고정형: [품목 ...] [단가] [수량] [공급가] [세액] [합계]
+                        // 오른쪽 숫자열 기준으로 품목을 최대한 보존
+                        const rightParsed = afterCodeStr.match(/^(.*)\s+([\d,]+)\s+(\d{1,3})\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)$/);
+                        if (rightParsed) {
+                            const suffixItem = cleanParsedItem(rightParsed[1]);
+                            if (suffixItem) appendItemSuffix([suffixItem]);
+                            qty = toInt(rightParsed[3]);
+                            price = toInt(rightParsed[2]);
+                            total = toInt(rightParsed[6]);
+                            qtyTokenIndex = -1;
+                        }
+
+                        const cand = tailTokens
+                            .map((tok, idx) => ({ idx, n: toInt(tok), raw: tok }))
+                            .filter(x => x.idx > 0 && x.n !== null && x.n > 0 && x.n <= 200);
+                        if (cand.length > 0) {
+                            if (!(qty > 0)) {
+                                qty = cand[0].n;
+                                qtyTokenIndex = cand[0].idx;
+                            }
+                        }
+                        const moneyIdx = tailTokens
+                            .map((tok, idx) => ({ idx, n: isMoneyToken(tok) ? toInt(tok) : null }))
+                            .filter(x => x.n !== null && x.idx !== qtyTokenIndex && x.idx !== 0 && x.n >= 100);
+                        const firstMoneyIdx = moneyIdx.length ? moneyIdx[0].idx : (qtyTokenIndex > 0 ? qtyTokenIndex + 1 : 1);
+                        const suffixTokens = tailTokens.filter((_, idx) => idx > 0 && idx !== qtyTokenIndex && idx < firstMoneyIdx);
+                        if (suffixTokens.length > 0) appendItemSuffix(suffixTokens);
+                        const mTokens = tailTokens
+                            .map((tok, idx) => ({ idx, n: isMoneyToken(tok) ? toInt(tok) : null }))
+                            .filter(x => x.n !== null && x.idx !== qtyTokenIndex && x.idx >= firstMoneyIdx)
+                            .map(x => x.n);
+                        if (mTokens.length < 2) continue;
+                        if (!(price > 0)) price = mTokens[0];
+                        if (!(total > 0)) total = mTokens[mTokens.length - 1];
+                    } else {
+                        const codeIdx = tailTokens.findIndex(tok => isCode(tok));
+                        const qtyCand = tailTokens
+                            .map((tok, idx) => ({ idx, tok, n: toInt(tok) }))
+                            .filter(x => x.n !== null && x.n > 0 && x.n <= 200 && x.idx !== codeIdx);
+                        const qtyTok = qtyCand.length > 0 ? qtyCand[0].tok : '';
+                        const moneyTokens = tailTokens
+                            .map((tok, idx) => ({ idx, n: isMoneyToken(tok) ? toInt(tok) : null }))
+                            .filter(x => x.n !== null && x.idx !== codeIdx && x.idx !== (qtyCand[0]?.idx ?? -1))
+                            .map(x => x.n);
+                        if (moneyTokens.length < 2) continue;
+                        qty = toInt(qtyTok);
+                        productCode = codeIdx >= 0 ? String(tailTokens[codeIdx]).trim() : '';
+                        const suffixTokens = tailTokens.filter((_, idx) => idx >= 0 && idx !== codeIdx && idx !== (qtyCand[0]?.idx ?? -1) && !isMoneyToken(tailTokens[idx]));
+                        if (suffixTokens.length > 0) appendItemSuffix(suffixTokens);
+                        price = moneyTokens[0];
+                        total = moneyTokens[moneyTokens.length - 1];
+                    }
+                    if (!/^[A-Za-z]?\d{4,}$/.test(productCode)) productCode = 'UNKNOWN';
+                    itemRaw = stripProductCodeFromItem(itemRaw, productCode);
+
+                    if (!(qty > 0) || qty > 500) {
+                        const inferred = (price > 0) ? Math.round(total / price) : null;
+                        if (inferred && inferred > 0 && inferred <= 200) qty = inferred;
+                    }
+                    if (!(qty > 0 && price > 0 && total > 0)) continue;
+                    if (!productCode) productCode = 'UNKNOWN';
+                    if (!itemRaw || isSummaryRowText(itemRaw) || isInvalidItemText(itemRaw)) itemRaw = `상품코드 ${productCode}`;
+
+                    rows.push({
+                        id: Date.now() + Math.random(),
+                        date: parseDateFromId(normalizedOrder) || defaultDate,
+                        category: autoCategorize(itemRaw),
+                        item: itemRaw,
+                        vendor: '오피스디포',
+                        invoiceNo: normalizedOrder,
+                        productCode,
+                        qty,
+                        price,
+                        total
+                    });
+                }
+                
+                // 줄바꿈이 비정상인 PDF 대응: 글로벌 패턴 스캔 보조 파서
+                const globalRows = [];
+                const src = srcText.replace(/\r/g, '\n');
+                const globalRe = /([0O]\d{6}Y\s*\d+)\s+(\d+)\s+([A-Za-z]*\d+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)/gi;
+                let gm;
+                while ((gm = globalRe.exec(src)) !== null) {
+                    const orderId = String(gm[1] || '').replace(/\s+/g, '');
+                    let qty = toInt(gm[2]);
+                    let productCode = String(gm[3] || '').trim();
+                    const price = toInt(gm[4]);
+                    const total = toInt(gm[7]);
+                    // [상품코드][수량] 순서일 때 자동 스왑
+                    const gm2 = String(gm[2] || '').trim();
+                    const gm3 = String(gm[3] || '').trim();
+                    const gm3Num = toInt(gm3);
+                    if ((/^[A-Za-z]?\d{4,}$/.test(gm2) || (qty && qty > 500)) && (gm3Num && gm3Num > 0 && gm3Num <= 200)) {
+                        productCode = gm2;
+                        qty = gm3Num;
+                    }
+                    if (!/^[A-Za-z]?\d{4,}$/.test(productCode)) productCode = 'UNKNOWN';
+
+                    const context = src.slice(Math.max(0, gm.index - 240), gm.index);
+                    const ctxLines = context
+                        .split(/\n+/)
+                        .map(l => l.replace(/\s+/g, ' ').trim())
+                        .filter(l => l && !isHeaderLike(l) && !isMetaLike(l) && !isSummaryRowText(l));
+                    let itemRaw = cleanParsedItem((ctxLines.slice(-2).join(' ') || '').trim());
+                    itemRaw = stripProductCodeFromItem(itemRaw, productCode);
+
+                    if (!(qty > 0) || qty > 500) {
+                        const inferred = (price > 0) ? Math.round(total / price) : null;
+                        if (inferred && inferred > 0 && inferred <= 200) qty = inferred;
+                    }
+                    if (!(qty > 0 && price > 0 && total > 0)) continue;
+                    if (!itemRaw || isSummaryRowText(itemRaw) || isInvalidItemText(itemRaw)) itemRaw = `상품코드 ${productCode}`;
+
+                    globalRows.push({
+                        id: Date.now() + Math.random(),
+                        date: parseDateFromId(orderId) || defaultDate,
+                        category: autoCategorize(itemRaw),
+                        item: itemRaw,
+                        vendor: '오피스디포',
+                        invoiceNo: orderId,
+                        productCode,
+                        qty,
+                        price,
+                        total
+                    });
+                }
+
+                const quality = (arr) => {
+                    if (!arr || arr.length === 0) return { n: 0, bad: 1 };
+                    const bad = arr.filter(r =>
+                        !r ||
+                        !r.qty || r.qty > 200 ||
+                        !r.price || r.price <= 0 ||
+                        !r.total || r.total <= 0 ||
+                        !r.productCode || r.productCode === 'UNKNOWN'
+                    ).length;
+                    return { n: arr.length, bad: bad / arr.length };
+                };
+
+                const qLine = quality(rows);
+                const qGlobal = quality(globalRows);
+                const pickGlobal = qGlobal.n > 0 && (
+                    qLine.n === 0 ||
+                    qGlobal.n > qLine.n ||
+                    (qGlobal.n >= Math.max(5, Math.floor(qLine.n * 0.7)) && qGlobal.bad < qLine.bad)
+                );
+
+                const picked = pickGlobal ? globalRows : rows;
+                return picked;
+            };
+
+            const processFile = async (file) => {
+                setIsProcessing(true);
+                setLog("분석 시작...");
+                try {
+                    const fileExt = file.name.split('.').pop().toLowerCase();
+                    let parsedData = [];
+                    let extractedTextLength = 0;
+
+                    if (fileExt === 'pdf') {
+                        const arrayBuffer = await file.arrayBuffer();
+                        const loadingTask = pdfjsLib.getDocument({
+                            data: new Uint8Array(arrayBuffer),
+                            useWorkerFetch: true,
+                            isEvalSupported: false
+                        });
+                        const pdf = await loadingTask.promise;
+                        let fullText = "";
+                        let globalDate = new Date().toISOString().slice(0, 10); 
+
+                        for (let i = 1; i <= pdf.numPages; i++) {
+                            const page = await pdf.getPage(i);
+                            const textContent = await page.getTextContent();
+                            const lineMap = new Map();
+                            textContent.items.forEach((item) => {
+                                const y = Math.round(item.transform[5]);
+                                const x = item.transform[4];
+                                if (!lineMap.has(y)) lineMap.set(y, []);
+                                lineMap.get(y).push({ x, str: item.str });
+                            });
+
+                            const sortedY = Array.from(lineMap.keys()).sort((a, b) => b - a);
+                            const pageLines = sortedY
+                                .map((y) => lineMap.get(y).sort((a, b) => a.x - b.x).map((v) => v.str).join(" ").replace(/\s+/g, ' ').trim())
+                                .filter(Boolean);
+
+                            fullText += pageLines.join("\n") + "\n";
+                        }
+                        extractedTextLength = fullText.length;
+                        
+                        setLog("텍스트 추출 완료. 정밀 분석 중...\n(첫 300자 미리보기: " + fullText.substring(0, 300) + "...)");
+
+                        // 1. Date Detection
+                        const dateMatch = fullText.match(/20\d{2}[.\-/년\s]+\d{1,2}[.\-/월\s]+\d{1,2}[일]?/);
+                        if (dateMatch) globalDate = normalizeDate(dateMatch[0], globalDate);
+
+                        // 2. Normalize Quotes & Tokens
+                        const normalizedText = fullText.replace(/[“”]/g, '"');
+                        const tokens = normalizedText.split('"');
+                        const parsedByQuotedPattern = [];
+                        
+                        for (let i = 0; i < tokens.length; i++) {
+                            const token = tokens[i].trim();
+                            
+                            // 3. Robust ID Detection (Starts with digit, long enough)
+                            const tokenNoSpace = token.replace(/\s+/g, '');
+                            const isId = /^[0O]\d{5,}Y\d+/i.test(tokenNoSpace) || (/^\d{10,}$/.test(tokenNoSpace) && !tokenNoSpace.includes('-'));
+
+                            if (isId) {
+                                const idToken = token;
+                                let itemDate = parseDateFromId(idToken) || globalDate;
+
+                                // Relative Positions based on CSV quotes
+                                if (i + 8 < tokens.length) {
+                                    let itemToken = tokens[i+4];
+                                    let priceToken = tokens[i+6];
+                                    let qtyToken = tokens[i+8];
+
+                                    // 4. Clean Data
+                                    const clean = (s) => (s||"").replace(/[,.]/g, '').trim();
+                                    
+                                    // Handle Multi-line Merged Cells
+                                    const prices = clean(priceToken).split(/\n+/).map(p => parseInt(p)).filter(n => !isNaN(n));
+                                    const qtys = clean(qtyToken).split(/\n+/).map(q => parseInt(q)).filter(n => !isNaN(n));
+                                    
+                                    // Item split
+                                    const items = itemToken.split(/\n+/).map(s => s.trim()).filter(s => s.length > 1);
+
+                                    if (prices.length > 0) {
+                                        if (prices.length === 1) {
+                                            const name = cleanParsedItem(items.join(" ")); 
+                                            const p = prices[0];
+                                            const q = qtys[0] || 1;
+                                            
+                                            if (name && p > 0) {
+                                                parsedByQuotedPattern.push({
+                                                    id: Date.now() + Math.random(),
+                                                    date: itemDate,
+                                                    category: autoCategorize(name),
+                                                    item: name,
+                                                    vendor: '오피스디포',
+                                                    qty: q,
+                                                    price: p,
+                                                    total: p * q
+                                                });
+                                            }
+                                        } 
+                                        else if (prices.length > 1) {
+                                            for(let k=0; k<prices.length; k++) {
+                                                let name = cleanParsedItem((k < items.length) ? items[k] : "품목명 확인 필요");
+                                                let p = prices[k];
+                                                let q = (k < qtys.length) ? qtys[k] : (qtys[0] || 1);
+                                                
+                                                if (name && p > 0) {
+                                                    parsedByQuotedPattern.push({
+                                                        id: Date.now() + Math.random(),
+                                                        date: itemDate,
+                                                        category: autoCategorize(name),
+                                                        item: name,
+                                                        vendor: '오피스디포',
+                                                        qty: q,
+                                                        price: p,
+                                                        total: p * q
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3) 거래명세서 포맷 변경 대비: 오피스디포 코어 패턴 우선, 이후 보조 파서 순차 적용
+                        let parserUsed = '';
+                        const coreRows = parsePdfOfficeDepotByCorePattern(fullText, globalDate);
+                        const officeRows = parsePdfOfficeDepotStatement(fullText, globalDate);
+                        const quotedRows = parsedByQuotedPattern;
+
+                        setLog(prev => `${prev}\n후보 건수 - 코어:${coreRows.length}, 전용:${officeRows.length}, 인용:${quotedRows.length}`);
+
+                        if (coreRows.length > 0) {
+                            parsedData = coreRows;
+                            parserUsed = `오피스디포 코어 파서(${parsedData.length}건)`;
+                        } else {
+                            parsedData = officeRows;
+                        }
+
+                        if (parsedData.length > 0 && !parserUsed) {
+                            parserUsed = `오피스디포 전용 파서(${parsedData.length}건)`;
+                        } else if (quotedRows.length > 0) {
+                            parsedData = quotedRows;
+                            parserUsed = `인용부호 패턴(${quotedRows.length}건)`;
+                        } else {
+
+                            // 컬럼 기반 거래명세서가 가장 안정적이므로 우선 적용
+                            if (parsedData.length === 0) {
+                                parsedData = await parsePdfByColumnLayout(pdf, globalDate);
+                                if (parsedData.length > 0) parserUsed = `컬럼 레이아웃 파서(${parsedData.length}건)`;
+                            }
+
+                            if (parsedData.length === 0) {
+                                parsedData = parsePdfBarTable(fullText, globalDate);
+                                if (parsedData.length > 0) parserUsed = `바 테이블 파서(${parsedData.length}건)`;
+                            }
+                            if (parsedData.length === 0) {
+                                const sectionParsed = parsePdfFallbackRows(fullText, globalDate);
+                                parsedData = sectionParsed.rows;
+                                if (parsedData.length > 0) parserUsed = `라인 기반 보조 파서(${parsedData.length}건)`;
+                            }
+                            if (parsedData.length === 0) {
+                                parsedData = await parsePdfGreedyRows(pdf, globalDate);
+                                if (parsedData.length > 0) parserUsed = `그리디 파서(${parsedData.length}건)`;
+                            }
+                        }
+
+                        // 파서 결과 병합 보강: 같은 금액 행은 더 품질 좋은 품목/상품코드로 대체
+                        const itemScore = (row) => {
+                            const item = String(row?.item || '').trim();
+                            let score = 0;
+                            if (item && !/^상품코드\s*UNKNOWN$/i.test(item) && !/^상품코드\s+\w+/i.test(item)) score += 4;
+                            if (/[가-힣]/.test(item)) score += 2;
+                            if (item.length >= 8) score += 1;
+                            if (!isSummaryRowText(item) && !isInvalidItemText(item)) score += 1;
+                            const code = String(row?.productCode || '').trim();
+                            if (code && code !== 'UNKNOWN' && /^[A-Za-z]?\d{4,}$/.test(code)) score += 3;
+                            return score;
+                        };
+
+                        const mergeCandidateRows = (baseRows, extraRows) => {
+                            const byKey = new Map();
+                            [...baseRows, ...extraRows].forEach((r) => {
+                                if (!r) return;
+                                const key = `${r.invoiceNo || ''}|${r.date || ''}|${Number(r.qty) || 0}|${Number(r.price) || 0}|${Number(r.total) || 0}`;
+                                if (!key) return;
+                                if (!byKey.has(key)) {
+                                    byKey.set(key, r);
+                                } else {
+                                    const prev = byKey.get(key);
+                                    byKey.set(key, itemScore(r) > itemScore(prev) ? r : prev);
+                                }
+                            });
+                            return Array.from(byKey.values());
+                        };
+
+                        // 코어 파서가 잡힌 경우는 행 개수 보존을 위해 병합 중복축약을 건너뜀
+                        if (!parserUsed.startsWith('오피스디포 코어 파서')) {
+                            parsedData = mergeCandidateRows(parsedData, [...coreRows, ...officeRows, ...quotedRows]);
+                        }
+
+                        // UNKNOWN 코드가 남으면 품목 텍스트에서 코드 패턴 재추출 시도
+                        parsedData = parsedData.map((r) => {
+                            const row = { ...r };
+                            if (!row.productCode || row.productCode === 'UNKNOWN') {
+                                const mCode = String(row.item || '').match(/\b([A-Za-z]?\d{4,8})\b/);
+                                if (mCode) {
+                                    row.productCode = mCode[1];
+                                    row.item = stripProductCodeFromItem(row.item, row.productCode);
+                                }
+                            }
+                            return row;
+                        });
+
+                        // 품목명 보강:
+                        // 같은 상품코드에서 정상 품목명이 한 번이라도 나오면
+                        // "상품코드 ..." 형태의 품목을 해당 이름으로 대체
+                        const isGenericItem = (item) => /^상품코드\b/i.test(String(item || '').trim()) || String(item || '').trim().length < 3;
+                        const bestNameByCode = new Map();
+                        parsedData.forEach((r) => {
+                            const code = String(r.productCode || '').trim();
+                            const item = String(r.item || '').trim();
+                            if (!/^[A-Za-z]?\d{4,8}$/.test(code)) return;
+                            if (!item || isGenericItem(item) || isSummaryRowText(item) || isInvalidItemText(item)) return;
+                            const prev = bestNameByCode.get(code) || '';
+                            if (item.length > prev.length) bestNameByCode.set(code, item);
+                        });
+                        parsedData = parsedData.map((r) => {
+                            const row = { ...r };
+                            const code = String(row.productCode || '').trim();
+                            if (/^[A-Za-z]?\d{4,8}$/.test(code) && isGenericItem(row.item)) {
+                                const better = bestNameByCode.get(code);
+                                if (better) row.item = better;
+                            }
+                            return row;
+                        });
+
+                        // 정확도 우선 정제:
+                        // 1) 코드/품목이 불명확한 행 제거
+                        // 2) 청구서 헤더/푸터에서 유입된 파편 품목 제거
+                        const validCode = (v) => /^[A-Za-z]?\d{4,8}$/.test(String(v || '').trim());
+                        const badFragmentItem = (v) => {
+                            const t = String(v || '').trim();
+                            if (!t) return true;
+                            if (/^상품코드\s*UNKNOWN$/i.test(t)) return true;
+                            if (/^상품코드$/i.test(t)) return true;
+                            if (/^(산업\)?|규격\)?|합계\)?|소계\)?|당월\)?|청구\)?|번호\)?)$/i.test(t)) return true;
+                            if (t.length <= 2) return true;
+                            return false;
+                        };
+                        const beforeStrictCount = parsedData.length;
+                        const strictFiltered = parsedData.filter(r => validCode(r.productCode) && !badFragmentItem(r.item));
+                        // 엄격 필터로 0건이 되면 완화 필터로 자동 폴백 (실패 방지)
+                        if (strictFiltered.length > 0) {
+                            parsedData = strictFiltered;
+                            setLog(prev => `${prev}\n엄격 정제: ${beforeStrictCount} -> ${parsedData.length}건`);
+                        } else {
+                            parsedData = parsedData.filter(r =>
+                                r &&
+                                Number(r.qty) > 0 &&
+                                Number(r.qty) <= 200 &&
+                                Number(r.price) > 0 &&
+                                Number(r.total) > 0 &&
+                                String(r.item || '').trim().length >= 2 &&
+                                !isSummaryRowText(r.item)
+                            );
+                            setLog(prev => `${prev}\n정제 폴백 적용: 엄격 필터 0건 -> 완화 필터 ${parsedData.length}건`);
+                        }
+
+                        // 오피스디포 숫자 컬럼 밀림 보정:
+                        // (예) qty=813594, price=1, total=36000 -> code=813594, qty=1, price=36000
+                        parsedData = parsedData.map((row) => {
+                            const next = { ...row };
+                            const qtyNum = Number(next.qty);
+                            const priceNum = Number(next.price);
+                            const totalNum = Number(next.total);
+                            const hasUnknownCode = !next.productCode || String(next.productCode).toUpperCase() === 'UNKNOWN';
+
+                            if (qtyNum > 500 && priceNum > 0 && priceNum <= 50 && totalNum > 0) {
+                                if (hasUnknownCode) next.productCode = String(qtyNum);
+                                next.qty = priceNum;
+                                next.price = Math.max(1, Math.round(totalNum / next.qty));
+                            }
+
+                            if (qtyNum > 500 && hasUnknownCode && /^[A-Za-z]?\d{4,}$/.test(String(qtyNum))) {
+                                next.productCode = String(qtyNum);
+                            }
+
+                            if (next.item && String(next.item).includes('상품코드 UNKNOWN') && next.productCode && next.productCode !== 'UNKNOWN') {
+                                next.item = `상품코드 ${next.productCode}`;
+                            }
+
+                            if (next.productCode && next.productCode !== 'UNKNOWN') {
+                                next.item = stripProductCodeFromItem(next.item, next.productCode) || next.item;
+                            }
+
+                            return next;
+                        });
+
+                        // 최종 정합성 필터: 품목/수량/단가/합계 기본 유효성 보장
+                        parsedData = parsedData.filter(row =>
+                            row &&
+                            typeof row.item === 'string' &&
+                            row.item.trim().length >= 2 &&
+                            (!isSummaryRowText(row.item)) &&
+                            Number(row.qty) > 0 &&
+                            Number(row.qty) <= 200 &&
+                            Number(row.price) > 0 &&
+                            Number(row.total) > 0
+                        );
+
+                        // 중복 제거
+                        const seen = new Set();
+                        parsedData = parsedData.filter(r => {
+                            const key = `${r.date}|${r.item}|${r.qty}|${r.price}|${r.total}`;
+                            if (seen.has(key)) return false;
+                            seen.add(key);
+                            return true;
+                        });
+
+                        if (parserUsed) {
+                            setLog(prev => `${prev}\n선택된 파서: ${parserUsed}`);
+                        }
+                    } else if (fileExt === 'xlsx' || fileExt === 'xls') {
+                        const data = await file.arrayBuffer();
+                        const workbook = XLSX.read(data, { cellDates: true, raw: true });
+                        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+                        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' });
+                        const todayStr = new Date().toISOString().slice(0, 10);
+
+                        const toText = (v) => String(v ?? '').trim();
+                        const toLower = (v) => toText(v).toLowerCase();
+                        const parseNum = (v) => {
+                            if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
+                            const cleaned = toText(v).replace(/[,\s원개eaEA]/g, '');
+                            if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+                            const n = Math.round(parseFloat(cleaned));
+                            return Number.isNaN(n) ? null : n;
+                        };
+                        const isHeaderCell = (v) => /(날짜|일자|date|품목|품목명|item|수량|qty|단가|금액|price|합계|total)/i.test(toText(v));
+                        const findCol = (headerRow, aliases) => {
+                            const lowerAliases = aliases.map(a => a.toLowerCase());
+                            return headerRow.findIndex((cell) => {
+                                const t = toLower(cell);
+                                return t && lowerAliases.some(alias => t.includes(alias));
+                            });
+                        };
+
+                        let headerIndex = -1;
+                        for (let i = 0; i < rows.length; i++) {
+                            const r = rows[i] || [];
+                            const hasItem = r.some(c => /(품목|품목명|item)/i.test(toText(c)));
+                            const hasPriceOrQty = r.some(c => /(단가|금액|price|수량|qty)/i.test(toText(c)));
+                            if (hasItem && hasPriceOrQty) { headerIndex = i; break; }
+                        }
+
+                        const headerRow = headerIndex >= 0 ? (rows[headerIndex] || []) : [];
+                        const invoiceCol = headerIndex >= 0 ? findCol(headerRow, ['청구번호', '문서번호', '주문번호', 'invoice']) : -1;
+                        const dateCol = headerIndex >= 0 ? findCol(headerRow, ['날짜', '일자', 'date']) : -1;
+                        const itemCol = headerIndex >= 0 ? findCol(headerRow, ['품목명', '품목', 'item']) : -1;
+                        const qtyCol = headerIndex >= 0 ? findCol(headerRow, ['수량', 'qty']) : -1;
+                        const priceCol = headerIndex >= 0 ? findCol(headerRow, ['단가', '금액', 'price']) : -1;
+
+                        let currentDate = '';
+                        const parsedRows = [];
+                        const startIndex = headerIndex >= 0 ? headerIndex + 1 : 0;
+
+                        for (let i = startIndex; i < rows.length; i++) {
+                            const row = rows[i] || [];
+                            if (!row.some(cell => toText(cell) !== '')) continue;
+                            const rowText = row.map(toText).join(' ').toLowerCase();
+                            if (/page\s*\d+\s*of\s*\d+/.test(rowText)) continue;
+
+                            const rowDateFromCol = dateCol >= 0 ? normalizeExcelDate(row[dateCol], '') : '';
+                            const rowDateFromCells = rowDateFromCol || row.map(cell => normalizeExcelDate(cell, '')).find(Boolean) || '';
+                            if (rowDateFromCells) currentDate = rowDateFromCells;
+                            const invoiceRaw = invoiceCol >= 0 ? toText(row[invoiceCol]) : toText(row[0]);
+                            const idDate = parseDateFromId(invoiceRaw);
+
+                            let item = '';
+                            if (itemCol >= 0) {
+                                item = toText(row[itemCol]);
+                            } else {
+                                item = row
+                                    .map(toText)
+                                    .find(text => text && /[가-힣A-Za-z]/.test(text) && !isHeaderCell(text) && !normalizeExcelDate(text, '')) || '';
+                            }
+
+                            const numericCells = row
+                                .filter(cell => !normalizeExcelDate(cell, ''))
+                                .map(parseNum)
+                                .filter(v => v !== null);
+
+                            let qty = qtyCol >= 0 ? parseNum(row[qtyCol]) : null;
+                            let price = priceCol >= 0 ? parseNum(row[priceCol]) : null;
+
+                            if (qty === null && price === null) {
+                                if (numericCells.length >= 2) {
+                                    qty = numericCells[0];
+                                    price = numericCells[1];
+                                } else if (numericCells.length === 1) {
+                                    qty = 1;
+                                    price = numericCells[0];
+                                }
+                            } else {
+                                if (qty === null) qty = numericCells[0] || 1;
+                                if (price === null) {
+                                    const fallbackPrice = numericCells.find(v => v !== qty) || numericCells[numericCells.length - 1];
+                                    price = fallbackPrice || 0;
+                                }
+                            }
+
+                            const isDateOnlyRow = rowDateFromCells && (!item || isHeaderCell(item)) && numericCells.length === 0;
+                            if (isDateOnlyRow) continue;
+
+                            const itemDate = idDate || currentDate || todayStr;
+                            if (!item || isInvalidItemText(item) || isSummaryRowText(item)) continue;
+                            if (!Number.isFinite(qty) || qty <= 0) qty = 1;
+                            if (!Number.isFinite(price) || price <= 0) continue;
+
+                            parsedRows.push({
+                                id: Date.now() + Math.random(),
+                                date: itemDate,
+                                category: autoCategorize(item),
+                                item,
+                                vendor: '오피스디포',
+                                qty,
+                                price,
+                                total: qty * price
+                            });
+                        }
+
+                        parsedData = parsedRows;
+                    }
+
+                    if (parsedData.length > 0) {
+                        onBatchAdd(parsedData);
+                        setLog(`✅ 분석 성공! ${parsedData.length}건의 데이터를 리스트에 추가했습니다.`);
+                        alert(`${parsedData.length}건 처리 완료`);
+                    } else {
+                        const failReason = extractedTextLength > 0
+                            ? `PDF 텍스트는 감지되었지만 '품목/수량/단가/합계' 구간에서 유효한 데이터 행을 찾지 못했습니다.\n(추출된 텍스트 길이: ${extractedTextLength}자)\n파서 후보 건수(코어/전용/인용)는 로그 영역을 확인해주세요.`
+                            : `PDF 텍스트 레이어를 찾지 못했습니다.\n스캔 이미지형 PDF는 OCR 모듈이 필요합니다.`;
+                        setLog(prev => `${prev}\n❌ 데이터 추출 실패.\n${failReason}`);
+                        alert("데이터 추출 실패");
+                    }
+                } catch(e) { 
+                    console.error(e); 
+                    setLog(`❌ 오류 발생: ${e.message}`);
+                    alert("오류 발생"); 
+                }
+                finally { setIsProcessing(false); }
+            };
+
+            return (
+                <div className="max-w-2xl mx-auto animate-fade-in">
+                    <Card title="문서 일괄 업로드" subtitle="오피스디포 거래명세서(PDF/Excel) 자동 인식 최적화">
+                        <div 
+                            className={`border-2 border-dashed rounded-2xl h-64 flex flex-col items-center justify-center transition-all cursor-pointer relative overflow-hidden group
+                                ${isDragging ? 'border-primary bg-indigo-50/50' : 'border-slate-200 hover:border-primary hover:bg-slate-50'}`}
+                            onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+                            onDragLeave={() => setIsDragging(false)}
+                            onDrop={(e) => { e.preventDefault(); setIsDragging(false); if(e.dataTransfer.files.length) processFile(e.dataTransfer.files[0]); }}
+                            onClick={() => document.getElementById('fileInput').click()}
+                        >
+                            <input type="file" id="fileInput" className="hidden" accept=".pdf, .xlsx, .xls" onChange={(e) => e.target.files.length && processFile(e.target.files[0])} />
+                            
+                            {isProcessing ? (
+                                <div className="text-center">
+                                    <i className="fas fa-circle-notch fa-spin text-4xl text-primary mb-4"></i>
+                                    <p className="font-bold text-slate-700">AI 분석 엔진 가동 중...</p>
+                                </div>
+                            ) : (
+                                <div className="text-center group-hover:scale-105 transition-transform duration-300">
+                                    <div className="w-16 h-16 bg-indigo-100 text-indigo-600 rounded-full flex items-center justify-center mx-auto mb-4 text-2xl">
+                                        <i className="fas fa-cloud-upload-alt"></i>
+                                    </div>
+                                    <p className="text-lg font-bold text-slate-700">여기에 파일을 놓아주세요</p>
+                                    <p className="text-sm text-slate-400 mt-2">PDF, Excel (.xlsx) 지원</p>
+                                </div>
+                            )}
+                        </div>
+                        {log && (
+                            <div className={`mt-4 p-4 rounded-lg text-xs font-mono whitespace-pre-wrap ${log.includes('❌') ? 'bg-red-50 text-red-700' : 'bg-green-50 text-green-700'}`}>
+                                {log}
+                            </div>
+                        )}
+                    </Card>
+                </div>
+            );
+        };
+
+        // --- 5. App ---
+
+        const App = () => {
+            const [activeTab, setActiveTab] = useState('dashboard');
+            const [transactions, setTransactions] = useState([]);
+            const [services, setServices] = useState(null);
+
+            useEffect(() => {
+                let mounted = true;
+                let authUnsub = null;
+
+                const fallbackToLocal = () => {
+                    if (!mounted) return;
+                    setServices(null);
+                    setTransactions(StorageService.loadData());
+                };
+
+                const initFirebase = async () => {
+                    try {
+                        while (!window.eciFirebaseModules) {
+                            await new Promise(r => setTimeout(r, 100));
+                            if (!mounted) return;
+                        }
+
+                        const {
+                            initializeApp, getAnalytics, getAuth, signInAnonymously, onAuthStateChanged,
+                            getFirestore, firebaseConfig
+                        } = window.eciFirebaseModules;
+
+                        if (!window._eciFirebaseApp) {
+                            window._eciFirebaseApp = initializeApp(firebaseConfig);
+                        }
+                        const app = window._eciFirebaseApp;
+                        try { getAnalytics(app); } catch (e) {}
+
+                        const auth = getAuth(app);
+                        const db = getFirestore(app);
+                        await signInAnonymously(auth).catch(() => {});
+
+                        authUnsub = onAuthStateChanged(auth, (u) => {
+                            if (!mounted) return;
+                            if (u) setServices({ db });
+                            else fallbackToLocal();
+                        }, () => fallbackToLocal());
+                    } catch (e) {
+                        fallbackToLocal();
+                    }
+                };
+
+                initFirebase();
+                return () => {
+                    mounted = false;
+                    if (typeof authUnsub === 'function') authUnsub();
+                };
+            }, []);
+
+            useEffect(() => {
+                if (!services?.db || !window.eciFirebaseModules) return;
+                const { collection, onSnapshot, query, orderBy } = window.eciFirebaseModules;
+                const q = query(collection(services.db, 'eci_transactions'), orderBy('date', 'asc'));
+                const unsub = onSnapshot(q, (snap) => {
+                    const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                    setTransactions(rows);
+                }, () => {
+                    setServices(null);
+                    setTransactions(StorageService.loadData());
+                });
+                return () => unsub();
+            }, [services]);
+
+            useEffect(() => { StorageService.saveData(transactions); }, [transactions]);
+
+            const toCoreItemName = (rawItem, rawProductCode = '') => {
+                const productCode = String(rawProductCode || '').trim();
+                let item = String(rawItem || '').replace(/\s+/g, ' ').trim();
+                if (!item) return '';
+
+                if (productCode) {
+                    const esc = productCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    item = item.replace(new RegExp(`\\b${esc}\\b`, 'g'), ' ');
+                }
+
+                item = item
+                    .replace(/\[(?:업체별도배송|당일배송|직배송|택배배송)\]/gi, ' ')
+                    .replace(/\b(?:업체별도배송|상품코드|unknown)\b/gi, ' ')
+                    .replace(/(?:\/|\()?\s*(?:오피스디포|office\s*depot)\s*(?:\)|\/)?/gi, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+
+                // 앞부분 구간이 뒤에서 반복되면 핵심명만 남김
+                const tokens = item.split(' ').filter(Boolean);
+                if (tokens.length >= 8) {
+                    for (let n = Math.min(6, Math.floor(tokens.length / 2)); n >= 3; n--) {
+                        const head = tokens.slice(0, n).join(' ');
+                        const idx = item.indexOf(head, Math.floor(item.length * 0.35));
+                        if (idx >= Math.floor(item.length * 0.45)) {
+                            item = item.slice(0, idx).trim();
+                            break;
+                        }
+                    }
+                }
+
+                const wholeDup = item.match(/^(.{4,}?)\s+\1$/);
+                if (wholeDup) item = wholeDup[1].trim();
+
+                item = item
+                    .replace(/\s*([()\/\-])\s*/g, '$1')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+
+                // 핵심 품목명만 남기기 위한 강한 축약
+                let core = item
+                    .replace(/\[[^\]]*\]/g, ' ')
+                    .replace(/\([^)]*\)/g, ' ')
+                    .replace(/[()[\]{}]/g, ' ')
+                    .replace(/^\s*\d{2,4}\/[^\s]+\)?\s*/g, ' ')
+                    .replace(/[-_/\\|]+/g, ' ')
+                    .replace(/\b(?:상품코드|unknown|오피스디포|office\s*depot)\b/gi, ' ')
+                    .replace(/\b(?:흑색|백색|청색|적색|노랑|연두|투명|박스|팩)\b/gi, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                if (core) {
+                    const seen = new Set();
+                    core = core
+                        .split(' ')
+                        .filter(tok => {
+                            const key = tok.toLowerCase();
+                            if (!key) return false;
+                            if (seen.has(key)) return false;
+                            seen.add(key);
+                            return true;
+                        })
+                        .join(' ')
+                        .trim();
+                }
+                if (core.length >= 2) item = core;
+
+                return item || String(rawItem || '').trim();
+            };
+
+            const sanitizeTransaction = (tx) => {
+                const qty = Number(tx.qty) || 1;
+                const price = Number(tx.price) || 0;
+                const productCode = String(tx.productCode || '').trim();
+                const item = toCoreItemName(tx.item, productCode);
+                return {
+                    date: String(tx.date || new Date().toISOString().slice(0, 10)),
+                    category: String(tx.category || '기타'),
+                    item,
+                    vendor: String(tx.vendor || '오피스디포'),
+                    invoiceNo: String(tx.invoiceNo || '').trim(),
+                    productCode,
+                    qty,
+                    price,
+                    total: Number(tx.total) || qty * price,
+                    updatedAt: new Date().toISOString()
+                };
+            };
+
+            const handleAddTransactions = async (rows) => {
+                const txRows = Array.isArray(rows) ? rows : [rows];
+                const prepared = txRows.map(sanitizeTransaction).filter(r => r.item && r.price > 0 && r.qty > 0);
+                if (prepared.length === 0) return;
+
+                if (services?.db && window.eciFirebaseModules) {
+                    const { collection, addDoc } = window.eciFirebaseModules;
+                    await Promise.all(prepared.map(r => addDoc(collection(services.db, 'eci_transactions'), {
+                        ...r,
+                        createdAt: new Date().toISOString()
+                    })));
+                } else {
+                    const uploadedInvoices = new Set(prepared.map(r => r.invoiceNo).filter(Boolean));
+                    const appended = prepared.map(r => ({ ...r, id: Date.now() + Math.random(), createdAt: new Date().toISOString() }));
+                    setTransactions(prev => {
+                        if (uploadedInvoices.size === 0) return [...prev, ...appended];
+                        const remained = prev.filter(t => !uploadedInvoices.has(t.invoiceNo));
+                        return [...remained, ...appended];
+                    });
+                }
+            };
+
+            const handleUpdateTransaction = async (updatedTx) => {
+                const payload = sanitizeTransaction(updatedTx);
+                if (services?.db && window.eciFirebaseModules && updatedTx.id) {
+                    const { updateDoc, doc } = window.eciFirebaseModules;
+                    await updateDoc(doc(services.db, 'eci_transactions', updatedTx.id), payload);
+                } else {
+                    setTransactions(prev => prev.map(t => t.id === updatedTx.id ? { ...t, ...payload } : t));
+                }
+            };
+
+            const handleDeleteTransaction = async (id) => {
+                if (services?.db && window.eciFirebaseModules) {
+                    const { deleteDoc, doc } = window.eciFirebaseModules;
+                    await deleteDoc(doc(services.db, 'eci_transactions', id));
+                } else {
+                    setTransactions(prev => prev.filter(t => t.id !== id));
+                }
+            };
+
+            const handleRestoreData = async (newData) => {
+                if (services?.db && window.eciFirebaseModules) {
+                    const { collection, getDocs, deleteDoc, doc } = window.eciFirebaseModules;
+                    const col = collection(services.db, 'eci_transactions');
+                    const snap = await getDocs(col);
+                    await Promise.all(snap.docs.map(d => deleteDoc(doc(services.db, 'eci_transactions', d.id))));
+                    await handleAddTransactions(Array.isArray(newData) ? newData : []);
+                } else {
+                    setTransactions(Array.isArray(newData) ? newData : []);
+                }
+            };
+
+            const handleClearData = async () => {
+                if (services?.db && window.eciFirebaseModules) {
+                    const { collection, getDocs, deleteDoc, doc } = window.eciFirebaseModules;
+                    const snap = await getDocs(collection(services.db, 'eci_transactions'));
+                    await Promise.all(snap.docs.map(d => deleteDoc(doc(services.db, 'eci_transactions', d.id))));
+                } else {
+                    setTransactions([]);
+                }
+            };
+
+            const [lastUploadCount, setLastUploadCount] = useState(0);
+            const isRealtimeConnected = Boolean(services?.db);
+            const totalCount = transactions.length;
+
+            const NavItem = ({ id, icon, label, badge }) => (
+                <button 
+                    onClick={() => setActiveTab(id)}
+                    className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200
+                        ${activeTab === id 
+                            ? 'bg-indigo-600 text-white shadow-md' 
+                            : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'}`}
+                >
+                    <i className={`fas fa-${icon} w-5 text-center`}></i>
+                    <span className="flex-1 text-left">{label}</span>
+                    {badge !== undefined && badge !== null && (
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${activeTab === id ? 'bg-white/20 text-white' : 'bg-slate-700 text-slate-200'}`}>
+                            {badge}
+                        </span>
+                    )}
+                </button>
+            );
+
+            return (
+                <div className="flex h-screen bg-background overflow-hidden">
+                    <aside className="w-64 bg-slate-900/95 text-white flex flex-col border-r border-slate-700 shadow-xl z-20 hidden md:flex">
+                        <div className="p-8 border-b border-slate-800">
+                            <div className="flex items-center gap-3 font-bold text-2xl tracking-tight">
+                                <div className="w-8 h-8 bg-gradient-to-tr from-indigo-500 to-blue-500 rounded-lg flex items-center justify-center">
+                                    <i className="fas fa-chart-pie text-sm text-white"></i>
+                                </div>
+                                <span className="text-white">ECI</span>
+                            </div>
+                            <p className="mt-2 text-xs text-slate-400">Office Cost Intelligence</p>
+                        </div>
+                        <nav className="flex-1 px-4 py-4 space-y-2">
+                            <p className="px-4 text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 mt-2">분석</p>
+                            <NavItem id="dashboard" icon="columns" label="경영 지표 대시보드" />
+                            <p className="px-4 text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 mt-8">운영 관리</p>
+                            <NavItem id="manage" icon="database" label="데이터 관리" badge={totalCount} />
+                            <NavItem id="entry" icon="pen" label="수기 등록" />
+                            <NavItem id="upload" icon="cloud-upload-alt" label="일괄 업로드" badge={lastUploadCount > 0 ? `+${lastUploadCount}` : null} />
+                        </nav>
+                        <div className="px-4 pb-4">
+                            <div className="pt-3 border-t border-slate-800">
+                                <NavItem id="settings" icon="cog" label="시스템 설정" />
+                            </div>
+                            <div className={`mt-3 flex items-center gap-2 px-3 py-2 rounded-lg text-xs border ${isRealtimeConnected ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-300' : 'bg-amber-500/10 border-amber-400/30 text-amber-300'}`}>
+                                <i className={`fas ${isRealtimeConnected ? 'fa-circle-check' : 'fa-triangle-exclamation'}`}></i>
+                                <span>{isRealtimeConnected ? '실시간 연동 중 (Firebase)' : '로컬 모드 (오프라인)'}</span>
+                            </div>
+                        </div>
+                    </aside>
+
+                    <main className="flex-1 overflow-y-auto h-full p-4 md:p-8 relative">
+                        <div className="md:hidden flex justify-between items-center mb-6">
+                            <span className="font-bold text-xl text-slate-800">ECI System</span>
+                            <div className="flex gap-2">
+                                <button onClick={() => setActiveTab('dashboard')} className="p-2 bg-white rounded-lg shadow"><i className="fas fa-home text-primary"></i></button>
+                                <button onClick={() => setActiveTab('manage')} className="p-2 bg-white rounded-lg shadow"><i className="fas fa-database text-slate-600"></i></button>
+                            </div>
+                        </div>
+
+                        {activeTab === 'dashboard' && <Dashboard transactions={transactions} />}
+                        {activeTab === 'manage' && (
+                            <DataManagement 
+                                transactions={transactions} 
+                                onUpdate={handleUpdateTransaction}
+                                onDelete={handleDeleteTransaction}
+                            />
+                        )}
+                        {activeTab === 'entry' && <EntryForm onAdd={async (tx) => {
+                            try {
+                                await handleAddTransactions(tx);
+                                setActiveTab('manage');
+                            } catch (e) {
+                                alert('저장 중 오류가 발생했습니다.');
+                            }
+                        }} />}
+                        {activeTab === 'upload' && <BulkUpload onBatchAdd={async (txs) => {
+                            try {
+                                await handleAddTransactions(txs);
+                                setLastUploadCount(Array.isArray(txs) ? txs.length : 0);
+                                setActiveTab('manage');
+                            } catch (e) {
+                                alert('일괄 등록 중 오류가 발생했습니다.');
+                            }
+                        }} />}
+                        {activeTab === 'settings' && (
+                            <Settings 
+                                transactions={transactions} 
+                                onRestore={handleRestoreData} 
+                                onClear={handleClearData} 
+                            />
+                        )}
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+    
+    <style>
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .animate-fade-in { animation: fadeIn 0.6s cubic-bezier(0.16, 1, 0.3, 1); }
+    </style>
+</body>
+</html>
